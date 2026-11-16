@@ -161,11 +161,12 @@ if([[[NSProcessInfo processInfo]arguments]containsObject:@"--integration-test"])
 
 @end
 int main(int argc,const char *argv[]){
-#ifdef ARTEMLAB_TUNNEL_AGENT
- NSAutoreleasePool*lockPool=[NSAutoreleasePool new];(void)lockPool;mkdir([SupportPath()fileSystemRepresentation],0700);NSString*lockPath=[SupportPath()stringByAppendingPathComponent:@"Agent.lock"];int lockFD=open([lockPath fileSystemRepresentation],O_CREAT|O_RDWR|O_NOFOLLOW,0600);struct stat lockStat;if(lockFD<0||fstat(lockFD,&lockStat)||!S_ISREG(lockStat.st_mode)||lockStat.st_uid!=getuid()||(lockStat.st_mode&0777)!=0600||flock(lockFD,LOCK_EX|LOCK_NB))return 73;
-#endif
+
 NSAutoreleasePool *p=[[NSAutoreleasePool alloc]init];[NSApplication sharedApplication];
 #ifdef ARTEMLAB_TUNNEL_AGENT
 if([[[NSProcessInfo processInfo]arguments]containsObject:@"--authorize-only"]){BOOL ok=DeskControlKey()!=nil;NSUInteger checked=0;for(NSDictionary*profile in[NSArray arrayWithContentsOfFile:[SupportPath()stringByAppendingPathComponent:@"Profiles.plist"]])if([[profile objectForKey:@"hasToken"]boolValue]){ok=GetToken(CredentialAccount(profile))!=nil&&ok;checked++;}NSString*path=[SupportPath()stringByAppendingPathComponent:@"AgentAuthorization.plist"];[[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok],@"ready",[NSNumber numberWithUnsignedInteger:checked],@"profiles",nil]writeToFile:path atomically:YES];chmod([path fileSystemRepresentation],0600);[p drain];return ok?0:1;}
+#endif
+#ifdef ARTEMLAB_TUNNEL_AGENT
+ mkdir([SupportPath()fileSystemRepresentation],0700);NSString*lockPath=[SupportPath()stringByAppendingPathComponent:@"Agent.lock"];int lockFD=open([lockPath fileSystemRepresentation],O_CREAT|O_RDWR|O_NOFOLLOW,0600);struct stat lockStat;if(lockFD<0||fstat(lockFD,&lockStat)||!S_ISREG(lockStat.st_mode)||lockStat.st_uid!=getuid()||(lockStat.st_mode&0777)!=0600||flock(lockFD,LOCK_EX|LOCK_NB))return 73;
 #endif
 if(argc>1&&strcmp(argv[1],"--keychain-test")==0){NSString *account=[@"self-test-" stringByAppendingString:NewID()];NSString *sentinel=@"SYNTHETIC-KEYCHAIN-TEST-NOT-A-REAL-TOKEN";OSStatus e=PutToken(account,sentinel);BOOL ok=e==errSecSuccess&&[GetToken(account)isEqual:sentinel];DeleteToken(account);ok=ok&&GetToken(account)==nil;printf("KEYCHAIN_SELF_TEST_%s status=%d\n",ok?"OK":"FAILED",(int)e);[p drain];return ok?0:1;}App *app=[[App alloc]init];[NSApp setDelegate:app];[NSApp run];[app release];[p drain];return 0;}

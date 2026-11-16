@@ -86,6 +86,20 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(calls),1 if fatal else 2)
             self.assertEqual(closed,[True])
 
+    async def test_statistics_survives_database_lock_and_retries(self):
+        import sqlite3
+        attempts=[];resumed=asyncio.Event()
+        def report():
+            attempts.append(True)
+            if len(attempts)==1:raise sqlite3.OperationalError('database is locked')
+            resumed.set()
+        task=asyncio.create_task(w.collect_statistics(report,interval=.001))
+        try:await asyncio.wait_for(resumed.wait(),1)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+        self.assertGreaterEqual(len(attempts),2)
+
     async def test_root_is_rejected(self):
         with patch.object(w.os,'geteuid',return_value=0):
             with self.assertRaises(w.core.SecurityError):await w.run(self.payload())

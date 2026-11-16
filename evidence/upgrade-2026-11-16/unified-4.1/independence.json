@@ -1,0 +1,8 @@
+{
+  "panel_quit_seconds": 0.199,
+  "observation_seconds": 24.423,
+  "agent_pid_preserved": true,
+  "worker_pids_preserved": true,
+  "sampling_advanced_seconds": 30.02351188659668,
+  "no_panel_process": true
+}

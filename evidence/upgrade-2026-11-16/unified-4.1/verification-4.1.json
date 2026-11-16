@@ -1,0 +1,23 @@
+{
+  "version": "4.1",
+  "python_tests_linux": 91,
+  "python_tests_mac": 91,
+  "profile_settings_preserved": true,
+  "agent_pid": 56335,
+  "worker_pids": [
+    56337,
+    56338
+  ],
+  "production_server_pids_preserved": [
+    89,
+    90,
+    91
+  ],
+  "resource_workers": 2,
+  "traffic_sample_max_age_seconds": 1.0,
+  "signatures_valid": true,
+  "statistics_sqlite_retry_regression": "passed",
+  "resource_fallback_parent_validation": "passed",
+  "aqua_login_required_for_tunnels": true,
+  "no_full_reboot_test": true
+}

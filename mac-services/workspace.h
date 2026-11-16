@@ -6,13 +6,13 @@
 -(void)workspaceRefresh;
 -(void)workspaceOpenTunnels:(NSString*)identity;
 @end
-@interface FlowChart:NSView{NSArray *points;BOOL bars,singleSeries;NSString *caption;double rangeStart,rangeEnd,unitScale;}
+@interface FlowChart:NSView{NSArray *points;BOOL bars,singleSeries;NSString *caption;double rangeStart,rangeEnd,unitScale;NSTrackingArea*tracking;BOOL hovering;NSPoint cursor;}
 -(void)setPoints:(NSArray*)data bars:(BOOL)b caption:(NSString*)text;
 -(void)setResourceMode;
 -(void)setRangeStart:(double)start end:(double)end;
 @end
 @interface Workspace:NSObject <NSTableViewDataSource,NSTableViewDelegate,NSTextFieldDelegate>{
- id<WorkspaceOwner>owner;NSView *content,*page,*overviewBody;NSScrollView*overviewScroll;BOOL scrollOverviewToTop,networkOverview;NSSegmentedControl *tabs;NSTextField *resources;FlowChart*cpuChart,*ramChart;
+ id<WorkspaceOwner>owner;NSView *content,*page;NSSegmentedControl *tabs;NSTextField *resources;FlowChart*cpuChart,*ramChart;
  NSTextField *heading,*summary,*feedback,*connection,*metrics,*backupInfo;NSButton *runButton,*autoButton,*connectButton,*openButton,*detailsButton;NSPopUpButton *period,*logFilter;NSSearchField *search;NSScrollView *textScroll,*listScroll;NSTextView *text;NSTableView *list;FlowChart *chart;NSArray *rows,*publications;NSDictionary *lastBackup;NSString *label;NSOperationQueue *operations;BOOL busy,mutation;NSUInteger revision;NSWindow *settings;NSButton *policyEnabled;NSPopUpButton *policyInterval,*policyRetention;NSTextField *policyPath;NSTimer *searchTimer;
 }
 -(NSButton*)toolButton:(NSInteger)tag;

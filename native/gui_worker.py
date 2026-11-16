@@ -10,11 +10,28 @@ import sys
 import time
 import re
 import errno
+import sqlite3
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import legacy_client as core
 import traffic_stats
 from websockets.exceptions import ConnectionClosed
+
+
+async def collect_statistics(report, interval=2):
+    failed = False
+    while True:
+        try:
+            report()
+        except (OSError, ValueError, KeyError, AttributeError, sqlite3.Error):
+            if not failed:
+                print('STATISTICS_RETRY', flush=True)
+            failed = True
+        else:
+            if failed:
+                print('STATISTICS_RESUMED', flush=True)
+            failed = False
+        await asyncio.sleep(interval)
 
 
 async def run(payload, control=None):
@@ -73,11 +90,6 @@ async def run(payload, control=None):
         if final:
             for value in rows.values():value.update(active=0,connected=False)
         traffic_stats.save(payload['config']['agent_id'],rows,since)
-    async def statistics():
-        while True:
-            try:report()
-            except (OSError,ValueError,KeyError,AttributeError):pass
-            await asyncio.sleep(2)
     async def session_loop():
         nonlocal current
         delay=2
@@ -130,10 +142,11 @@ async def run(payload, control=None):
                     if enabled:disabled.discard(guid)
                     else:disabled.add(guid)
                     payload['config']['disabled_routes']=list(disabled)
-                report();continue
+                with contextlib.suppress(OSError,ValueError,KeyError,AttributeError,sqlite3.Error):report()
+                continue
             task.cancel();return
 
-    stats_task=asyncio.create_task(statistics())
+    stats_task=asyncio.create_task(collect_statistics(report))
     watcher = asyncio.create_task(monitor())
     control_task = asyncio.create_task(commands()) if control is not None else None
     try:
@@ -148,7 +161,7 @@ async def run(payload, control=None):
     finally:
         stats_task.cancel()
         try:report(final=True)
-        except (OSError,ValueError,KeyError,AttributeError):pass
+        except (OSError,ValueError,KeyError,AttributeError,sqlite3.Error):pass
         await asyncio.gather(stats_task,return_exceptions=True)
         watcher.cancel()
         if control_task is not None:

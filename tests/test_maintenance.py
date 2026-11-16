@@ -81,3 +81,15 @@ class Maintenance(unittest.TestCase):
   result=type('Result',(),{'returncode':0,'stdout':plistlib.dumps({'services':rows})})()
   with patch.object(m.subprocess,'run',return_value=result):m.read_state(sample=True)
   with sqlite3.connect(self.root/'Tools/Service-resources.sqlite3')as db:self.assertEqual(db.execute('select cpu,rss from resources').fetchone(),(12.5,51200))
+
+ def test_stale_traffic_does_not_hide_live_worker_resources(self):
+  (self.root/'Tools').mkdir();support=m.data.SUPPORT
+  (support/'EngineState.plist').write_bytes(plistlib.dumps({'agent_pid':77}))
+  for name,pid in [('real',123),('unrelated',456)]:
+   (support/'Statistics'/(name+'.plist')).write_bytes(plistlib.dumps({'worker_pid':pid,'updated':time.time()-100}))
+  status=type('R',(),{'returncode':0,'stdout':plistlib.dumps({'services':[]})})()
+  ps=type('R',(),{'returncode':0,'stdout':'77 1 111 0.1 00:20 /app/TunnelAgent\n123 77 2048 3.0 00:30 Python /app/gui_worker.py\n456 99 9999 90 00:30 Python /app/gui_worker.py\n'})()
+  with patch.object(m.subprocess,'run',side_effect=lambda args,**kw:ps if args[0]=='/bin/ps'else status):m.read_state()
+  resource=plistlib.loads((support/'TunnelResources.plist').read_bytes())
+  self.assertEqual(resource['profiles']['real']['rss_kib'],2048)
+  self.assertNotIn('unrelated',resource['profiles'])

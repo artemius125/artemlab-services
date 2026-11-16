@@ -43,14 +43,18 @@ def read_state(sample=False):
         if agent_pid>1:process_ids.add(agent_pid)
         for path in(data.SUPPORT/'Statistics').glob('*.plist'):
             st=data.read_plist(path);pid=int(st.get('worker_pid',0))
-            if time.time()-st.get('updated',0)<15 and pid>1:process_ids.add(pid);worker_map[path.stem]=pid
+            if pid>1:process_ids.add(pid);worker_map[path.stem]=pid
         metrics={}
         if process_ids:
-            r=subprocess.run(['/bin/ps','-p',','.join(str(p)for p in sorted(process_ids)),'-o','pid=,rss=,%cpu=,etime='],capture_output=True,text=True,timeout=2)
+            r=subprocess.run(['/bin/ps','-p',','.join(str(p)for p in sorted(process_ids)),'-o','pid=,ppid=,rss=,%cpu=,etime=,command='],capture_output=True,text=True,errors='replace',timeout=2)
             for line in r.stdout.splitlines():
-                values=line.split()
-                if len(values)==4:metrics[int(values[0])]={'rss_kib':int(values[1]),'cpu':values[2],'uptime':values[3]}
-        resource={'agent':metrics.get(agent_pid,{}),'profiles':{key:metrics.get(pid,{})for key,pid in worker_map.items()},'updated':time.time()}
+                values=line.split(None,5)
+                if len(values)!=6:continue
+                pid,parent=int(values[0]),int(values[1]);command=values[5]
+                if pid==agent_pid and '/TunnelAgent'not in command:continue
+                if pid!=agent_pid and(parent!=agent_pid or 'gui_worker.py'not in command):continue
+                metrics[pid]={'pid':pid,'rss_kib':int(values[2]),'cpu':values[3],'uptime':values[4]}
+        resource={'agent':metrics.get(agent_pid,{}),'profiles':{key:metrics[pid]for key,pid in worker_map.items()if pid in metrics},'updated':time.time()}
         backup.atomic_plist(data.SUPPORT/'TunnelResources.plist',resource)
     except (OSError,ValueError,KeyError,subprocess.TimeoutExpired):pass
     return {'services':rows}

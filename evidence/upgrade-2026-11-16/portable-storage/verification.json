@@ -1,0 +1,16 @@
+{
+  "verified": true,
+  "files": 4246,
+  "sqlite_databases": 47,
+  "symlinks": 0,
+  "applications": 3,
+  "python_portability_tests": 8,
+  "git_repositories": 21,
+  "restored_health": {
+    "Бортовой журнал": 200,
+    "Список дел": 200
+  },
+  "offline_git_restore": true,
+  "production_pids_preserved": true,
+  "verification_does_not_modify_sqlite": true
+}
