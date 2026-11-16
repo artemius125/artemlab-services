@@ -239,4 +239,27 @@ class WireTransport(unittest.IsolatedAsyncioTestCase):
                 server.close();await server.wait_closed()
 
 
+
+class GenericLocalTLSTests(unittest.TestCase):
+    def test_user_selected_ca_keeps_hostname_and_certificate_validation(self):
+        import legacy_client as core
+        cfg=dict(token='SYNTHETIC-TEST-TOKEN',agent_id='12345678-1234-4234-8234-123456789abc',exposure='public',origin_tls=True,origin_ca=str(Path(__file__).resolve().parents[1]/'native/repovault-cert.pem'))
+        connector=core.Connector(cfg,9011,True)
+        self.assertTrue(connector.origin_context.check_hostname)
+        self.assertEqual(connector.origin_context.verify_mode,ssl.CERT_REQUIRED)
+        self.assertGreaterEqual(connector.origin_context.minimum_version,ssl.TLSVersion.TLSv1_2)
+    def test_local_tls_cannot_use_relative_ca_or_disable_validation(self):
+        import legacy_client as core
+        cfg=dict(token='SYNTHETIC-TEST-TOKEN',agent_id='12345678-1234-4234-8234-123456789abc',exposure='public',origin_tls=True,origin_ca='relative.pem')
+        with self.assertRaises(core.SecurityError):core.Connector(cfg,9011,True)
+
+class PublicationFailureClassification(unittest.IsolatedAsyncioTestCase):
+    async def test_acl_failure_has_fixed_code_and_does_not_echo_remote_secret(self):
+        client=c.Connector(config(),18096,True)
+        secret='SYNTHETIC-DO-NOT-ECHO'
+        with self.assertRaises(c.PublicationError)as failure:
+            await client.handle(11,{1:4,2:('failed ACL user '+secret).encode()})
+        self.assertEqual(failure.exception.code,'POLICY_ACL')
+        self.assertNotIn(secret,str(failure.exception))
+
 if __name__ == '__main__':unittest.main(verbosity=2)

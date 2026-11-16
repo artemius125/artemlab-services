@@ -32,6 +32,9 @@ class TunnelReadoutTests(unittest.TestCase):
             self.assertEqual(len(result['series']), 1)
             self.assertEqual(result['series'][0]['in'], 30)
             self.assertEqual(result['series'][0]['out'], 60)
+            own = module.readout(IDENTITY, 1, support, now=1100, port_filter=8787)
+            self.assertEqual(own['totals'], dict(connections=1, bytes_in=300, bytes_out=600))
+            self.assertEqual(own['series'][0]['in'], 10)
 
     def test_period_filters_events_and_redacts_secrets(self):
         with tempfile.TemporaryDirectory() as temporary:

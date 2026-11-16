@@ -59,11 +59,20 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(w.run(p,reader),2)
             self.assertEqual(flags,['cleaned'])
 
-    async def test_application_auth_requires_the_fixed_repovault_adapter(self):
+    async def test_application_auth_requires_valid_configuration_and_adapter_ports(self):
         p=self.payload();p['application_auth']=True
         with self.assertRaises(w.core.SecurityError):await w.run(p)
         p['adapter']='repovault';p['port']=8091
         with self.assertRaises(w.core.SecurityError):await w.run(p)
+
+    async def test_generic_application_login_does_not_require_a_named_adapter(self):
+        p=self.payload();p['application_auth']=True
+        calls=[]
+        class Fake:
+            def __init__(self,cfg,port,public):calls.append((port,public))
+            async def session(self,*args):pass
+        with patch.object(w.core,'Connector',Fake):await w.run(p)
+        self.assertEqual(calls,[(18096,True)])
 
     async def test_repovault_network_reconnect_and_fatal_tls(self):
         import types,ssl

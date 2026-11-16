@@ -12,7 +12,7 @@ def read_state(sample=False):
     r=subprocess.run(['/usr/bin/sudo','-n','/usr/local/libexec/artemlab-services','status'],capture_output=True,timeout=15)
     if r.returncode:raise ValueError('Не удалось обновить состояние служб.')
     rows=plistlib.loads(r.stdout)['services']
-    for row in rows:row['display_name']=row.get('display_name',NAMES.get(row['label'],row['label']))
+    for row in rows:row['display_name']=data.service_display_name(row['label'],row.get('display_name',NAMES.get(row['label'],row['label'])))
     event_base=ROOT/'Tools/Events';event_base.mkdir(exist_ok=True,mode=0o700)
     previous_path=event_base/'Last-state.plist'
     try:previous=data.read_plist(previous_path)
@@ -130,8 +130,10 @@ def overview(meta,params):
         except sqlite3.Error:pass
     return {'cpu_series':cpu_series,'ram_series':ram_series,'publications':pub['rows'],'port':port,'health':health(meta,port),'traffic':dict(totals,active=current.get('active',0)if time.time()-last_update<15 else 0),'series':points,'range_start':start,'range_end':end,'message':'Измерения сохраняются до 30 дней. Пробелы на графике — нет измерений. Счётчик соединений не означает число посетителей.','local_address':('127.0.0.1:'+str(port))if port else'','has_samples':bool(points)}
 
+def backup_key(meta):
+    return 'custom-'+meta['label'].removeprefix('home.artemlab.user.')if meta['kind']=='custom'else meta['kind']
 def backup_result(meta,params):
-    key=meta['kind']
+    key=backup_key(meta);backup.ROOT=ROOT;backup.refresh_apps()
     if key not in backup.APPS:return {'rows':[],'supported':False,'manage_url':data.URLS.get(key,''),'message':'Копирование этой службы настраивается в её собственном приложении.'if key=='vault'else'Для этой службы отдельная копия не требуется. Данные приложений здесь не просматриваются.'}
     backup.ROOT=ROOT;cfg=backup.policy(key)
     if params.get('save_policy'):
@@ -143,7 +145,7 @@ def backup_result(meta,params):
         for p in sorted(base.glob('*'),reverse=True):
             if not re.fullmatch(r'\d{8}T\d{6}-\d{6}Z',p.name)or p.is_symlink()or not p.is_dir():continue
             good=backup.complete(key,p)
-            rows.append({'id':p.name,'title':datetime.strptime(p.name,'%Y%m%dT%H%M%S-%fZ').replace(tzinfo=timezone.utc).astimezone(data.TZ).strftime('%d.%m.%Y %H:%M:%S'),'status':'Проверена при создании'if good else'Неполная копия','complete':good,'path':str(p),'size':sum(x.stat().st_size for x in p.glob('*.sqlite3'))})
+            rows.append({'id':p.name,'title':datetime.strptime(p.name,'%Y%m%dT%H%M%S-%fZ').replace(tzinfo=timezone.utc).astimezone(data.TZ).strftime('%d.%m.%Y %H:%M:%S'),'status':'Проверена при создании'if good else'Неполная копия','complete':good,'restorable':True,'path':str(p),'size':sum(x.stat().st_size for x in p.rglob('*')if x.is_file()and not x.is_symlink())})
     rows.sort(key=lambda r:r['id'],reverse=True)
     try:state=data.read_plist(ROOT/'Tools/Backup-state.plist').get(key,{})
     except FileNotFoundError:state={}
@@ -162,6 +164,9 @@ def selected_backup(meta,params):
     return Path(row['path'])
 def verify(meta,params):
     folder=selected_backup(meta,params);counts=[]
+    if meta['kind']=='custom':
+        if not backup.generic_backup.verify(folder):raise ValueError('Копия повреждена.')
+        return {'message':'Состав, контрольные суммы и целостность SQLite проверены.'}
     for name in backup.APPS[meta['kind']][1]:
         p=folder/name
         if p.is_symlink()or not p.is_file():raise ValueError('Не все базы присутствуют в копии.')
@@ -171,8 +176,9 @@ def verify(meta,params):
     return {'message':'Целостность всех баз подтверждена. Рабочие данные не изменялись.'}
 
 def create_backup(meta,params):
-    if meta['kind']not in backup.APPS:raise ValueError('Для этой службы используйте её собственные настройки копирования.')
-    r=subprocess.run(['/opt/local/bin/python3.12','-I','-B',str(ROOT/'Tools/backup.py'),meta['kind']],capture_output=True,timeout=180)
+    key=backup_key(meta);backup.refresh_apps()
+    if key not in backup.APPS:raise ValueError('Для этой службы используйте её собственные настройки копирования.')
+    r=subprocess.run(['/opt/local/bin/python3.12','-I','-B',str(ROOT/'Tools/backup.py'),key],capture_output=True,timeout=180)
     if r.returncode:raise ValueError('Копия не создана. Проверьте папку назначения и свободное место.')
     return {'message':'Копия создана и проверена.'}
 

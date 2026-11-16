@@ -12,10 +12,12 @@ from datetime import datetime
 SUPPORT = Path.home() / 'Library/Application Support/CloudPub Desk'
 
 
-def readout(identity, hours, support=SUPPORT, now=None):
+def readout(identity, hours, support=SUPPORT, now=None, port_filter=None):
     uuid.UUID(identity)
     if hours not in (1, 24, 168, 720):
         raise ValueError('Invalid period')
+    if port_filter is not None and (type(port_filter) is not int or not 1024 <= port_filter <= 65535):
+        raise ValueError('Invalid port')
     end = time.time() if now is None else now
     start = end - hours * 3600
     totals = dict(bytes_in=0, bytes_out=0, connections=0)
@@ -29,6 +31,8 @@ def readout(identity, hours, support=SUPPORT, now=None):
                 'SELECT t,session,port,connections,bytes_in,bytes_out FROM samples '
                 'WHERE profile=? AND t>=? AND t<=? ORDER BY t', (identity, start - 90, end)
             ):
+                if port_filter is not None and port != port_filter:
+                    continue
                 old = previous.get(port)
                 values = (count, received, sent)
                 if old and old[1] == session and 0 < t - old[0] <= 90 and t >= start:
@@ -70,7 +74,7 @@ def readout(identity, hours, support=SUPPORT, now=None):
 
 if __name__ == '__main__':
     try:
-        result = readout(sys.argv[1], int(sys.argv[2]))
+        result = readout(sys.argv[1], int(sys.argv[2]), port_filter=int(sys.argv[3]) if len(sys.argv)>3 else None)
     except (OSError, ValueError, sqlite3.Error, KeyError):
         result = dict(ok=False, message='Не удалось прочитать историю туннеля.')
     sys.stdout.buffer.write(plistlib.dumps(result, fmt=plistlib.FMT_BINARY))

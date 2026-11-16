@@ -1,0 +1,12 @@
+{
+  "cloudpub_route_connected": true,
+  "in_use_account_delete_rejected": true,
+  "public_http_body_verified": true,
+  "publication_removed": true,
+  "remote_registration_removed": true,
+  "remote_removal_retry_confirmed": true,
+  "service_publication_created": true,
+  "shared_account_preserved": true,
+  "start_accepted": true,
+  "stop_accepted": true
+}

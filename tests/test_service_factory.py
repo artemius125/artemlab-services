@@ -26,3 +26,22 @@ class FactoryPolicy(unittest.TestCase):
   self.data['runtime']='executable'
   with self.assertRaises(ValueError):policy.validate_request(self.data)
   self.program.chmod(0o700);self.assertEqual(policy.validate_request(self.data)[1][0],str(self.program))
+
+ def test_failed_update_restores_runtime_job_policy_and_running_state(self):
+  from unittest.mock import patch
+  from types import SimpleNamespace
+  import plistlib
+  base=Path(self.tmp.name);job=base/'service.plist';runtime=base/'Runtime.plist';boot=base/'boot.plist'
+  job.write_bytes(b'old job');runtime.write_bytes(b'old private runtime');runtime.chmod(0o600)
+  boot.write_bytes(plistlib.dumps({'service':False}));calls=[]
+  def launch(*args):
+   calls.append(args);return SimpleNamespace(returncode=0,stdout='')
+  user=SimpleNamespace(pw_uid=os.getuid(),pw_gid=os.getgid())
+  with patch.object(policy,'BOOT_POLICY',boot),patch.object(policy,'launch',side_effect=launch),patch.object(os,'seteuid'),patch.object(os,'setegid'):
+   with self.assertRaisesRegex(RuntimeError,'synthetic start failure'):
+    with policy.service_transaction(job,runtime,user,'service',True,True):
+     job.write_bytes(b'new job');runtime.write_bytes(b'new runtime');boot.write_bytes(plistlib.dumps({'service':True}))
+     raise RuntimeError('synthetic start failure')
+  self.assertEqual(job.read_bytes(),b'old job');self.assertEqual(runtime.read_bytes(),b'old private runtime')
+  self.assertEqual(plistlib.loads(boot.read_bytes()),{'service':False})
+  self.assertIn(('unload',str(job)),calls);self.assertEqual(calls[-2:],[('load',str(job)),('start','service')])

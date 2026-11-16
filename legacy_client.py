@@ -188,10 +188,25 @@ def validate_config(cfg, public=False):
     return (1 if auth['mode'] == 'basic' else 2), acl
 
 
+class PublicationError(SecurityError):
+    def __init__(self,code):
+        self.code=code
+        super().__init__('CloudPub rejected the requested publication policy')
+
+
 class Connector:
     def __init__(self, cfg, port, public=False):
         self.auth_mode, self.acl = validate_config(cfg, public)
         self.cfg, self.port = cfg, port
+        origin_tls=cfg.get('origin_tls',False)
+        origin_ca=cfg.get('origin_ca','')
+        if type(origin_tls)is not bool or not isinstance(origin_ca,str)or len(origin_ca)>4096:
+            raise SecurityError('invalid local TLS configuration')
+        self.origin_context=None
+        if origin_tls:
+            if origin_ca and not Path(origin_ca).is_absolute():raise SecurityError('absolute certificate path required')
+            self.origin_context=ssl.create_default_context(cafile=origin_ca or None)
+            self.origin_context.minimum_version=ssl.TLSVersion.TLSv1_2
         self.channels, self.tasks = {}, set()
         self.guid = None
         self.cleanup_guid = None
@@ -221,7 +236,8 @@ class Connector:
         try:
             async with asyncio.timeout(CHANNEL_LIFETIME):
                 reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection('127.0.0.1', self.port, limit=MAX_DATA), IO_TIMEOUT)
+                    asyncio.open_connection('127.0.0.1', self.port, limit=MAX_DATA,
+                        **({'ssl':self.origin_context,'server_hostname':'localhost'}if self.origin_context is not None else {})), IO_TIMEOUT)
                 ch['writer'] = writer
                 writer.transport.set_write_buffer_limits(high=MAX_DATA, low=MAX_DATA//2)
 
@@ -289,6 +305,7 @@ class Connector:
             host = string(msg, 4)
             if not re.fullmatch(r'[a-z0-9-]+\.cloudpub\.ru', host) or integer(msg, 5) != 443 or integer(msg, 3) != 1:
                 raise SecurityError('publication must have a CloudPub HTTPS address')
+            print('REGISTERED',guid,flush=True)
             print('PUBLISHED', 'https://' + host, flush=True)
         elif kind == 29:
             cid = integer(msg, 2)
@@ -328,9 +345,16 @@ class Connector:
                 ch['event'].set()
         elif kind == 28:
             await self.close_channel(integer(msg, 1))
-        elif kind in (11, 13, 16, 30):
-            # Do not print server-supplied strings: they could reflect credentials.
-            raise SecurityError('server error, redirect, stop or execution request')
+        elif kind == 11:
+            # Classify, but never expose, remote text that can reflect secrets.
+            reason=string(msg,2).lower()
+            if integer(msg,1)==4:
+                if 'acl' in reason and ('user' in reason or 'пользовател' in reason):raise PublicationError('POLICY_ACL')
+                if re.search(r'\b(limit|quota|plan|subscription)\b|лимит|тариф',reason):raise PublicationError('POLICY_LIMIT')
+                raise PublicationError('POLICY_PUBLISH')
+            raise SecurityError('server refused the requested operation')
+        elif kind in (13, 16, 30):
+            raise SecurityError('redirect, stop or execution request')
         elif kind not in (12, 18, 34, 35):
             raise SecurityError('unsupported protocol message')
 

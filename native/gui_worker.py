@@ -42,8 +42,8 @@ async def run(payload, control=None):
             or not 0 <= seconds <= 86400 or parent != os.getppid()):
         raise core.SecurityError('invalid GUI request')
     adapter = payload.get('adapter')
-    if payload.get('application_auth', False) and adapter not in ('repovault','personal-apps'):
-        raise core.SecurityError('application login is restricted to the pinned RepoVault preset')
+    if payload.get('application_auth', False) and not payload.get('public', False):
+        raise core.SecurityError('inconsistent application login policy')
     bridge = None
     connector_type = core.Connector
     if adapter == 'personal-apps':
@@ -198,5 +198,5 @@ if __name__ == '__main__':
         asyncio.run(main())
     except Exception as exc:
         # Report local policy errors by a fixed code, never remote text or secrets.
-        print('FAILED ' + ('POLICY' if isinstance(exc, core.SecurityError) else type(exc).__name__), flush=True)
+        print('FAILED ' + (exc.code if isinstance(exc,core.PublicationError) else 'POLICY' if isinstance(exc, core.SecurityError) else type(exc).__name__), flush=True)
         sys.exit(1)

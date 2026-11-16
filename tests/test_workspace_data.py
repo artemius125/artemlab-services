@@ -64,6 +64,16 @@ class WorkspaceData(unittest.TestCase):
   before=self.meta['db'].read_bytes()
   with self.assertRaises(sqlite3.DatabaseError):d.restore_data(self.meta,{'snapshot':saved.name})
   self.assertEqual(self.meta['db'].read_bytes(),before)
+ def test_staging_failure_keeps_live_wal_before_any_replacement(self):
+  saved=self.make_backup();original=d.shutil.copyfile
+  wal=Path(str(self.meta['db'])+'-wal')
+  def corrupt_second(source,destination,*args,**kwargs):
+   result=original(source,destination,*args,**kwargs)
+   if Path(destination).parent.name.startswith('.restore-')and Path(destination).name=='journal.agent.sqlite3':
+    Path(destination).write_bytes(b'corrupt');wal.write_bytes(b'untouched-live-wal')
+   return result
+  with patch.object(d.shutil,'copyfile',side_effect=corrupt_second),self.assertRaises(sqlite3.DatabaseError):d.restore_data(self.meta,{'snapshot':saved.name})
+  self.assertEqual(wal.read_bytes(),b'untouched-live-wal')
  def test_backup_path_traversal_is_denied(self):
   for name in['../Data','../../private','20261115T120000-000000Z/../Data']:
    with self.assertRaises(ValueError):d.backup_path(self.meta,name)

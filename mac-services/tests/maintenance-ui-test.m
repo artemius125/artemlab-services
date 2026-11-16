@@ -5,34 +5,40 @@
 @interface ReviewManager:Manager{int phase;}
 @end
 @implementation ReviewManager
--(void)applicationDidFinishLaunching:(NSNotification*)n{[super applicationDidFinishLaunching:n];[window setContentSize:NSMakeSize(1248,850)];phase=0;[NSTimer scheduledTimerWithTimeInterval:4 target:self selector:@selector(review:)userInfo:nil repeats:NO];}
+-(void)applicationDidFinishLaunching:(NSNotification*)n{[super applicationDidFinishLaunching:n];[window setContentSize:NSMakeSize(1248,850)];phase=0;if([[[NSProcessInfo processInfo]arguments]containsObject:@"--sidebar-review"]){phase=14;[window setContentSize:NSMakeSize(980,660)];}[NSTimer scheduledTimerWithTimeInterval:4 target:self selector:@selector(review:)userInfo:nil repeats:NO];}
 -(void)checkStaticText:(NSView*)view{
  if([view isKindOfClass:[NSTextField class]]&&![(NSTextField*)view isEditable])NSCAssert(![(NSTextField*)view isSelectable]&&![view acceptsFirstResponder],@"Static label accepts a text cursor");
  for(NSView*child in[view subviews])[self checkStaticText:child];
 }
 -(void)captureView:(NSWindow*)win name:(NSString*)name{
  [self checkStaticText:[win contentView]];
- NSString*path=[@"/Users/artem/Developer/ArtemLab-unified-4/"stringByAppendingString:name];
+ NSString*output=[[[NSProcessInfo processInfo]environment]objectForKey:@"ARTEMLAB_REVIEW_OUTPUT"]?:@"/Users/artem/Developer/ArtemLab-unified-4";NSString*path=[output stringByAppendingPathComponent:name];
  [[win contentView]setNeedsDisplay:YES];[win display];[win flushWindow];
  CGImageRef cg=CGWindowListCreateImage(CGRectNull,kCGWindowListOptionIncludingWindow,[win windowNumber],kCGWindowImageBoundsIgnoreFraming);
  if(cg){NSBitmapImageRep*screen=[[[NSBitmapImageRep alloc]initWithCGImage:cg]autorelease];NSData*png=[screen representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];[png writeToFile:path atomically:YES];[png writeToFile:[path stringByAppendingString:@".screen.png"]atomically:YES];CGImageRelease(cg);}
 }
 -(void)capture:(NSString*)name{
- NSCAssert([[window toolbar]isVisible]&&[mainMode window]==window,@"Navigation is detached from native toolbar");
+ NSCAssert([window toolbar]==nil&&[mainMode superview]==navigation,@"Navigation is detached from sidebar");
+ NSView*activeSidebar=[mainMode selectedSegment]==1?[[[(NSSplitView*)[tunnelPane valueForKey:@"split"]subviews]objectAtIndex:0]retain]:[[[(NSSplitView*)serviceSplit subviews]objectAtIndex:0]retain];
+ NSCAssert([navigation superview]==activeSidebar,@"Navigation belongs to the wrong sidebar");NSCAssert(NSContainsRect([navigation bounds],[mainMode frame]),@"Mode switch exceeds its sidebar");NSCAssert(NSMinX([mainMode frame])>=8&&NSMaxX([mainMode frame])<=[navigation bounds].size.width-8,@"Mode switch bezel touches sidebar edge");[activeSidebar release];
+ NSCAssert(fabs([navigation bounds].size.width-[[navigation superview]bounds].size.width)<.5,@"Navigation exceeds sidebar");NSTextField*brand=[navigation valueForKey:@"brand"];NSCAssert([[brand stringValue]sizeWithAttributes:[NSDictionary dictionaryWithObject:[brand font]forKey:NSFontAttributeName]].width<=[brand bounds].size.width-8,@"Sidebar title is clipped");NSCAssert(![[brand cell]wraps],@"Sidebar title wraps into a clipped second line");
  NSCAssert(NSEqualRects([serviceSplit frame],[[window contentView]bounds]),@"Unused strip above content");
  if([mainMode selectedSegment]==0){
   NSView*p=[workspace valueForKey:@"page"];FlowChart*cpu=[workspace valueForKey:@"cpuChart"],*ram=[workspace valueForKey:@"ramChart"],*traffic=[workspace valueForKey:@"chart"];
   if(cpu){NSCAssert(NSContainsRect([p bounds],[cpu frame]),@"CPU chart clipped");NSCAssert(NSContainsRect([p bounds],[ram frame]),@"RAM chart clipped");NSCAssert(!NSIntersectsRect([cpu frame],[ram frame]),@"Resource charts overlap");if(![traffic isHidden])NSCAssert(NSContainsRect([p bounds],[traffic frame]),@"Traffic chart clipped");for(NSView*child in[p subviews])NSCAssert(![child isKindOfClass:[NSScrollView class]],@"Overview must fit without an outer scroll view");}
  }else{
-  NSTableView*r=[tunnelPane valueForKey:@"routeTable"];if([r numberOfRows]){NSRect last=[r rectOfRow:[r numberOfRows]-1];NSCAssert(NSMaxY(last)<=NSMaxY([r visibleRect])+1,@"Route is hidden below the viewport");}
+  NSView*sidebar=[navigation superview];NSView*addRemove=[tunnelPane valueForKey:@"listButtons"];for(NSView*v in[sidebar subviews])if([v isKindOfClass:[NSButton class]]&&[(NSButton*)v tag]==7){NSCAssert(NSContainsRect([sidebar bounds],[v frame]),@"Accounts button exceeds sidebar");NSCAssert(!NSIntersectsRect([v frame],[addRemove frame]),@"Accounts overlaps add/remove");}
+  NSTableView*r=[tunnelPane valueForKey:@"routeTable"];NSCAssert([r numberOfRows]<=1,@"A publication contains multiple services");if(![[r enclosingScrollView]isHidden]&&[r numberOfRows]){NSRect last=[r rectOfRow:[r numberOfRows]-1];NSCAssert(NSMaxY(last)<=NSMaxY([r visibleRect])+1,@"Route is hidden below the viewport");}
  }
- CGFloat sidebar=[[[serviceSplit subviews]objectAtIndex:0]frame].size.width;
- if([mainMode selectedSegment]==1)NSCAssert(fabs([tunnelPane sidebarWidth]-sidebar)<1,@"Sidebar jumps between modes");
+
+ if([mainMode selectedSegment]==1)NSCAssert(fabs([tunnelPane sidebarWidth]-[navigation bounds].size.width)<1,@"Header does not follow tunnel sidebar");
  if([mainMode selectedSegment]==1){NSTextField*usage=[tunnelPane valueForKey:@"resources"];NSLog(@"RESOURCE_LABEL %@ frame %@",[usage stringValue],NSStringFromRect([usage frame]));}
  [self captureView:window name:name];
  NSLog(@"LAYOUT_OK %@",name);
 }
--(void)closeSheet:(id)sender{NSWindow*sheet=[tunnelPane valueForKey:@"editor"]?:[workspace valueForKey:@"settings"]?:editor;if(sheet)[self captureView:sheet name:phase==1?@"backup-settings.png":phase==4?@"new-service.png":@"tunnel-editor.png"];[NSApp stopModal];[NSApp postEvent:[NSEvent otherEventWithType:NSApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0]atStart:YES];}
+-(void)closeSheet:(id)sender{NSWindow*sheet=[tunnelPane valueForKey:@"editor"]?:[workspace valueForKey:@"settings"]?:editor;if(editor)[self toggleEditorAdvanced:nil];if(sheet)[self captureView:sheet name:phase==1?@"backup-settings.png":phase==4?@"new-service.png":@"tunnel-editor.png"];if(editor){for(NSView*child in[editorAdvanced subviews])if([child isKindOfClass:[NSTabView class]]){NSTabView*tab=(NSTabView*)child;int i=0;for(NSTabViewItem*item in[tab tabViewItems]){[tab selectTabViewItem:item];for(NSView*v in[[item view]subviews])if(!NSContainsRect([[item view]bounds],[v frame])){NSLog(@"CLIPPED %@ %@ in %@ tab %@",[v class],NSStringFromRect([v frame]),NSStringFromRect([[item view]bounds]),[item label]);exit(1);}[self captureView:editor name:[NSString stringWithFormat:@"service-settings-%d.png",i++]];}}}[NSApp stopModal];[NSApp postEvent:[NSEvent otherEventWithType:NSApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0]atStart:YES];}
+-(void)closeAccountAlert:(id)sender{NSWindow*modal=[NSApp modalWindow];if(modal){CGImageRef cg=CGWindowListCreateImage(CGRectNull,kCGWindowListOptionIncludingWindow,[modal windowNumber],kCGWindowImageBoundsIgnoreFraming);if(cg){NSBitmapImageRep*rep=[[[NSBitmapImageRep alloc]initWithCGImage:cg]autorelease];[[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]]writeToFile:[@"/Users/artem/Developer/ArtemLab-unified-4/"stringByAppendingString:phase==12?@"accounts-5.png":@"account-settings-5.png"]atomically:YES];CGImageRelease(cg);}}[NSApp stopModalWithCode:NSAlertSecondButtonReturn];[NSApp postEvent:[NSEvent otherEventWithType:NSApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0]atStart:YES];}
+-(void)reviewAccountInEditor:(id)sender{NSTimer*t=[NSTimer timerWithTimeInterval:1 target:self selector:@selector(closeAccountAlert:)userInfo:nil repeats:NO];[[NSRunLoop currentRunLoop]addTimer:t forMode:NSModalPanelRunLoopMode];[tunnelPane performSelector:@selector(accountSettings:)withObject:nil];[NSApp stopModal];[NSApp postEvent:[NSEvent otherEventWithType:NSApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0]atStart:YES];}
 -(void)review:(id)sender{
  NSSegmentedControl*control=[workspace valueForKey:@"tabs"];
  if(phase==0){[self capture:@"overview.png"];[control setSelectedSegment:1];[workspace performSelector:@selector(selectTab:)withObject:nil];}
@@ -46,7 +52,10 @@
  else if(phase==8){[self capture:@"tunnels-group.png"];NSSegmentedControl*history=[tunnelPane valueForKey:@"analyticsTabs"];[history setSelectedSegment:1];NSPopUpButton*range=[tunnelPane valueForKey:@"historyPeriod"];[range selectItemAtIndex:1];[tunnelPane performSelector:@selector(historyChanged:)withObject:history];}
  else if(phase==9){[self capture:@"tunnels-events.png"];[mainMode setSelectedSegment:0];[self changeMode:nil];[table selectRowIndexes:[NSIndexSet indexSetWithIndex:3]byExtendingSelection:NO];}
  else if(phase==10){[self capture:@"system.png"];[table selectRowIndexes:[NSIndexSet indexSetWithIndex:0]byExtendingSelection:NO];[control setSelectedSegment:2];[workspace performSelector:@selector(selectTab:)withObject:nil];}
- else if(phase==11){[self capture:@"logs-compact.png"];[NSApp terminate:nil];return;}
+ else if(phase==11){[self capture:@"logs-compact.png"];}
+ else if(phase==12){[mainMode setSelectedSegment:1];[self changeMode:nil];NSTimer*t=[NSTimer timerWithTimeInterval:1 target:self selector:@selector(closeAccountAlert:)userInfo:nil repeats:NO];[[NSRunLoop currentRunLoop]addTimer:t forMode:NSModalPanelRunLoopMode];[tunnelPane performSelector:@selector(manageAccounts:)withObject:nil];}
+ else if(phase==13){NSTimer*t=[NSTimer timerWithTimeInterval:1 target:self selector:@selector(reviewAccountInEditor:)userInfo:nil repeats:NO];[[NSRunLoop currentRunLoop]addTimer:t forMode:NSModalPanelRunLoopMode];[tunnelPane showEditor:YES];}
+ else if(phase==14){for(int mode=0;mode<2;mode++){[mainMode setSelectedSegment:mode];[self changeMode:nil];NSSplitView*active=mode?(NSSplitView*)[tunnelPane valueForKey:@"split"]:(NSSplitView*)serviceSplit;CGFloat widths[]={190,230,310};for(int i=0;i<3;i++){[active setPosition:widths[i]ofDividerAtIndex:0];[self capture:[NSString stringWithFormat:@"sidebar-%d-%d.png",mode,(int)widths[i]]];}}[mainMode setSelectedSegment:0];[self changeMode:nil];[(NSSplitView*)serviceSplit setPosition:250 ofDividerAtIndex:0];[NSApp terminate:nil];return;}
  else{[NSApp terminate:nil];return;}
  phase++;[NSTimer scheduledTimerWithTimeInterval:2 target:self selector:@selector(review:)userInfo:nil repeats:NO];
 }

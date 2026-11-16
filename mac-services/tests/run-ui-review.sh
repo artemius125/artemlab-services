@@ -13,4 +13,4 @@ from pathlib import Path
 import plistlib,sys
 (Path(sys.argv[1])/'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable':'MacServers','CFBundleIdentifier':'home.artemlab.ServiceDesk.Review','CFBundleName':'ArtemLab Review','CFBundlePackageType':'APPL','LSMinimumSystemVersion':'10.6'}))
 PY
-"$app/Contents/MacOS/MacServers"
+"$app/Contents/MacOS/MacServers" "$@"

@@ -11,3 +11,5 @@ NSDictionary *DeskSendControlWait(NSDictionary *request);
 OSStatus DeskStoreTunnelToken(NSString *account,NSString *token);
 
 BOOL DeskEnsureControl(void);
+
+NSDictionary*DeskRemoveRemotePublication(NSDictionary*profile);

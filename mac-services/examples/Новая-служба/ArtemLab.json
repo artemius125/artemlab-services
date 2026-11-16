@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Проверка новой службы",
+  "program": "server.py",
+  "runtime": "python",
+  "port": 19092,
+  "environment": "APP_TITLE=Новая служба",
+  "arguments": [],
+  "connections": [],
+  "dependencies": []
+}

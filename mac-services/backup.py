@@ -4,8 +4,26 @@ from pathlib import Path
 from datetime import datetime,timezone,timedelta
 from zoneinfo import ZoneInfo
 import os,sqlite3,shutil,sys,plistlib,fcntl,re,tempfile
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import generic_backup
 ROOT=Path.home()/'Servers'
 APPS={'journal':('Voice Journal',['journal.sqlite3','journal.agent.sqlite3']),'tasks':('Task Tracker',['spisok.sqlite3'])}
+def refresh_apps():
+    # Only installed user services, not leftover folders after removal.
+    for job in Path('/Library/LaunchDaemons').glob('home.artemlab.user.*.plist'):
+        identity=job.stem.removeprefix('home.artemlab.user.')
+        if not re.fullmatch(r'[0-9a-f-]{36}',identity):continue
+        config=ROOT/'Custom'/identity/'Runtime.plist'
+        if not config.exists():config=ROOT/'Custom'/identity/'Service.plist'
+        if config.is_file()and not config.is_symlink():APPS['custom-'+identity]=('Custom/'+identity,[])
+def data_directory(key):
+    folder=ROOT/APPS[key][0]
+    if key.startswith('custom-'):
+        config_path=folder/'Runtime.plist'
+        if not config_path.exists():config_path=folder/'Service.plist'
+        config=plistlib.loads(config_path.read_bytes())
+        return Path(config.get('data_directory')or folder/'Data')
+    return folder/'Data'
 def policy(key):
     default={'enabled':True,'interval_hours':24,'retention_days':0,'destination':str(ROOT/APPS[key][0]/'Backups')}
     try:default.update(plistlib.loads((ROOT/'Tools/Backup-policy.plist').read_bytes()).get(key,{}))
@@ -20,7 +38,7 @@ def validate_policy(value):
     # Never permit retention to remove a working data/config/source tree.
     for folder,_ in APPS.values():
         for child in('Data','Config','Source'):
-            protected=(ROOT/folder/child).resolve()
+            protected=(data_directory(next(k for k,v in APPS.items()if v[0]==folder))if child=='Data'else ROOT/folder/child).resolve()
             if p.resolve()==protected or p.resolve().is_relative_to(protected):raise ValueError('Копии нельзя хранить внутри рабочих данных, настроек или исходников.')
     return {k:value[k]for k in('enabled','interval_hours','retention_days','destination')}
 def save_policy(key,value):
@@ -41,9 +59,11 @@ def atomic_plist(path,value):
 
 def backup(key):
     folder,names=APPS[key];base=ROOT/folder
-    if not(base/'Data'/names[0]).is_file():raise FileNotFoundError('primary database is missing')
+    if names and not(base/'Data'/names[0]).is_file():raise FileNotFoundError('primary database is missing')
     dest=Path(policy(key)['destination']);dest.mkdir(parents=True,exist_ok=True,mode=0o700)
     destination=dest/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S-%fZ');destination.mkdir(mode=0o700)
+    if key.startswith('custom-'):
+        generic_backup.snapshot(data_directory(key),destination)
     for name in names:
         source=base/'Data'/name
         if not source.exists():raise FileNotFoundError('required database is missing')
@@ -59,6 +79,7 @@ def backup(key):
 def complete(key,path):
     try:
         m=plistlib.loads((path/'COMPLETE.plist').read_bytes());names=APPS[key][1]
+        if key.startswith('custom-')and not generic_backup.verify(path):return False
         return m.get('verified')is True and m.get('files')==names and all((path/n).is_file()for n in names)
     except (OSError,ValueError):return False
 
@@ -74,7 +95,7 @@ def prune(key,current):
         except (OSError,ValueError):continue
 
 def main():
-    os.umask(0o077);tools=ROOT/'Tools';tools.mkdir(parents=True,exist_ok=True,mode=0o700);state_path=tools/'Backup-state.plist'
+    refresh_apps();os.umask(0o077);tools=ROOT/'Tools';tools.mkdir(parents=True,exist_ok=True,mode=0o700);state_path=tools/'Backup-state.plist'
     with(tools/'Backup.lock').open('a+b')as lock:
         os.chmod(tools/'Backup.lock',0o600);fcntl.flock(lock,fcntl.LOCK_EX)
         try:state=plistlib.loads(state_path.read_bytes())

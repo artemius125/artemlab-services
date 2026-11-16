@@ -19,6 +19,12 @@ def read_plist(path,maximum=2_000_000):
         data=f.read(maximum+1)
     if len(data)>maximum:raise ValueError('Файл слишком большой.')
     return plistlib.loads(data)
+def service_display_name(label,fallback):
+    try:names=read_plist(ROOT/'Tools/Service-names.plist')
+    except (OSError,ValueError):names={}
+    name=names.get(label)if isinstance(names,dict)else None
+    return name if isinstance(name,str)and name else fallback
+
 def metadata(label):
     if not re.fullmatch(r'home\.artemlab\.[a-z0-9.-]{1,80}',label):raise ValueError('Неизвестная служба.')
     job=Path('/Library/LaunchDaemons')/(label+'.plist')
@@ -52,10 +58,16 @@ def selected_database(meta,params):
     if not snap:return meta['db']
     folder=backup_path(meta,snap)
     return folder/('journal.sqlite3'if meta['kind']=='journal'else'spisok.sqlite3')
+def custom_data_directory(meta):
+    config=meta['base']/'Runtime.plist'
+    if not config.exists():config=meta['base']/'Service.plist'
+    saved=read_plist(config)if config.exists()else{}
+    return Path(saved.get('data_directory')or meta['base']/'Data')
+
 def list_records(meta,params):
     kind=meta['kind'];query=str(params.get('search','')).casefold()[:500];mode=params.get('filter','all');rows=[]
     if kind=='custom':
-        base=meta['base']/'Data';rows=[]
+        base=custom_data_directory(meta);rows=[]
         if base.exists():
             for item in sorted(base.rglob('*')):
                 if item.is_symlink()or not item.is_file()or any(x.startswith('.')for x in item.relative_to(base).parts):continue
@@ -87,7 +99,7 @@ def list_records(meta,params):
 def record(meta,params):
     ident=str(params.get('id',''));kind=meta['kind']
     if kind=='custom':
-        base=(meta['base']/'Data').resolve();path=(base/ident).resolve()
+        base=custom_data_directory(meta).resolve();path=(base/ident).resolve()
         if not path.is_relative_to(base)or not path.is_file()or Path(ident).is_absolute():raise ValueError('Неверный файл данных.')
         if path.suffix in('.db','.sqlite','.sqlite3'):
             parts=[]
@@ -291,15 +303,17 @@ def publications(meta,params):
     kind=meta['kind'];rows=[]
     port={'journal':8787,'tasks':8788,'vault':18443}.get(kind,int(meta['job'].get('EnvironmentVariables',{}).get('ARTEMLAB_SERVICE_PORT',0)))
     for p in profiles:
-        adapter=p.get('adapter');matches=adapter=='personal-apps'and kind in('journal','tasks')or adapter=='repovault'and kind=='vault'or not adapter and p.get('port')==port and port>0
+        adapter=p.get('adapter');matches=adapter=='personal-apps'and kind in('journal','tasks')or adapter=='repovault'and kind=='vault'or not adapter and (p.get('serviceLabel')==meta['job'].get('Label') if p.get('serviceLabel') else p.get('port')==port and port>0)
         if not matches:continue
+        route_guid='1a084e3a-3220-4e57-a617-08bc793a3cfd'if kind=='journal'else'c3a3beee-1c80-4907-a729-72ff858d54da'if kind=='tasks'else''
+        if adapter=='personal-apps'and route_guid in p.get('removedRoutes',[]):continue
         identity=p['id'];statpath=SUPPORT/'Statistics'/(identity+'.plist')
         try:st=read_plist(statpath);live=__import__('time').time()-st['updated']<15 and any(r.get('connected')for r in st.get('routes',{}).values()if r.get('local_port')==port)
         except (OSError,ValueError,KeyError):live=False
         url=URLS.get(kind,urls.get(identity,''));state=states.get(identity,{})
         status='Подключено'if live else state.get('status','Отключено')
         if adapter=='personal-apps'and not live:status='Отключено'if('1a084e3a-3220-4e57-a617-08bc793a3cfd'if kind=='journal'else'c3a3beee-1c80-4907-a729-72ff858d54da')in p.get('disabledRoutes',[])else'Соединение ещё не установлено'
-        rows.append({'id':identity,'profile_id':identity,'title':p.get('name','Публикация'),'url':url,'date':status,'status':'Собственный вход приложения'if p.get('applicationAuth')else'Публичный доступ'if p.get('public')else'Вход CloudPub','connected':live,'port':port,'adapter':adapter or'','route_guid':('1a084e3a-3220-4e57-a617-08bc793a3cfd'if kind=='journal'else'c3a3beee-1c80-4907-a729-72ff858d54da'if kind=='tasks'else'')})
+        rows.append({'id':identity,'profile_id':identity,'title':service_display_name(meta['label'],meta['job'].get('Comment',p.get('name','Публикация'))),'url':url,'date':status,'status':'Собственный вход приложения'if p.get('applicationAuth')else'Публичный доступ'if p.get('public')else'Вход CloudPub','connected':live,'port':port,'adapter':adapter or'','route_guid':('1a084e3a-3220-4e57-a617-08bc793a3cfd'if kind=='journal'else'c3a3beee-1c80-4907-a729-72ff858d54da'if kind=='tasks'else'')})
     return {'rows':rows,'message':'Адреса доступны, когда Mac включён и CloudPub подключён.','port':port}
 def overview(meta,params):
     pub=publications(meta,params);port=pub['port'];series=[];current={};activity=[];counts=[]
@@ -341,6 +355,27 @@ def overview(meta,params):
     activity=[{'label':key[8:10]+'.'+key[5:7],'value':value}for key,value in days.items()]if meta['kind']in('journal','tasks')else[]
     return {'traffic':current,'series':series[-180:],'activity':activity,'counts':counts,'activity_title':'Записи за14дней'if meta['kind']=='journal'else'Завершённые дела за14дней'if meta['kind']=='tasks'else'','message':'График — реальные данные туннеля; история начинает накапливаться после обновления клиента.'}
 def restore_data(meta,params):
+    if meta['kind']=='custom':
+        sys.path.insert(0,str(Path(__file__).resolve().parent))
+        import backup as backup_module
+        import contextlib,io
+        key='custom-'+meta['label'].removeprefix('home.artemlab.user.')
+        identity=params.get('snapshot','')
+        if not re.fullmatch(r'\d{8}T\d{6}-\d{6}Z',identity):raise ValueError('Неверная копия.')
+        backup_module.ROOT=ROOT;backup_module.refresh_apps()
+        source=None
+        for archive in (Path(backup_module.policy(key)['destination']),meta['base']/'Backups'):
+            candidate=archive/identity
+            if not candidate.is_symlink()and backup_module.complete(key,candidate):
+                source=candidate;break
+        if source is None:raise ValueError('Копия не проверена.')
+        tools=ROOT/'Tools'
+        with(tools/'Backup.lock').open('a+b')as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            with contextlib.redirect_stdout(io.StringIO()):safety=backup_module.backup(key)
+            backup_module.generic_backup.restore(source,backup_module.data_directory(key))
+        return {'message':'Папка данных восстановлена; предварительная копия сохранена.','safety_backup':safety.name}
+
     # The privileged helper stops only the chosen launchd job, then runs this as artem.
     # This function never changes services or credentials.
     if meta['kind']not in('journal','tasks'):raise ValueError('Нет поддерживаемого формата восстановления.')
@@ -359,11 +394,13 @@ def restore_data(meta,params):
             for name in files:
                 shutil.copyfile(folder/name,staging/name);os.chmod(staging/name,0o600)
             for name in files:
-                destination=meta['base']/'Data'/name
-                for suffix in('-wal','-shm'):Path(str(destination)+suffix).unlink(missing_ok=True)
                 with closing(database(staging/name))as check:
                     if check.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise ValueError('Проверка подготовленных файлов не пройдена.')
-                os.replace(staging/name,destination);replaced.append(name)
+            for name in files:
+                destination=meta['base']/'Data'/name
+                replaced.append(name)
+                for suffix in('-wal','-shm','-journal'):Path(str(destination)+suffix).unlink(missing_ok=True)
+                os.replace(staging/name,destination)
         except Exception:
             for name in replaced:
                 rollback=staging/(name+'.rollback');shutil.copyfile(safety/name,rollback);os.replace(rollback,meta['base']/'Data'/name)

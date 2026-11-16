@@ -3,7 +3,7 @@
 -(NSDictionary*)workspaceSelection;
 -(NSArray*)workspaceServices;
 -(void)workspaceAction:(NSInteger)tag;
--(void)workspaceRefresh;
+-(void)workspaceRefresh;-(void)workspaceCreateTunnel;
 -(void)workspaceOpenTunnels:(NSString*)identity;
 @end
 @interface FlowChart:NSView{NSArray *points;BOOL bars,singleSeries;NSString *caption;double rangeStart,rangeEnd,unitScale;NSTrackingArea*tracking;BOOL hovering;NSPoint cursor;}

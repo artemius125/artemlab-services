@@ -1,0 +1,13 @@
+{
+  "version": "5.1",
+  "signed_frontend_and_agent": true,
+  "previous_profile_policies_preserved": true,
+  "original_server_pids_preserved_before_requested_reboot": true,
+  "active_transports": 2,
+  "accounts": 1,
+  "engine_fresh": true,
+  "native_name_dialog_roundtrip": true,
+  "python_tests_linux": 127,
+  "python_tests_mac": 127,
+  "reboot_requested_pending": true
+}

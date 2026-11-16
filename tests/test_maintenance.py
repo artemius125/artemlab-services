@@ -62,11 +62,23 @@ class Maintenance(unittest.TestCase):
   def launch(*args):
    calls.append(args)
    return type('R',(),{'returncode':0,'stdout':''})()
-  with patch.object(os,'geteuid',return_value=0),patch.object(control,'read_jobs',return_value={'home.artemlab.voice-journal':(path,job)}),patch.object(control,'launch',side_effect=launch),patch.object(sys,'argv',['control','stop','home.artemlab.voice-journal']),contextlib.redirect_stdout(io.StringIO()):control.main()
+  with patch.object(control,'configure_installation'),patch.object(os,'geteuid',return_value=0),patch.object(control,'read_jobs',return_value={'home.artemlab.voice-journal':(path,job)}),patch.object(control,'launch',side_effect=launch),patch.object(sys,'argv',['control','stop','home.artemlab.voice-journal']),contextlib.redirect_stdout(io.StringIO()):control.main()
   self.assertEqual(calls,[('unload',str(path))]);self.assertEqual(plistlib.loads(path.read_bytes()),job)
+ def test_launchctl_start_failure_is_reported(self):
+  path=self.root/'job.plist';job={'RunAtLoad':False,'KeepAlive':False}
+  def launch(*args):return type('R',(),{'returncode':1 if args[0]=='start'else 0,'stdout':''})()
+  with patch.object(control,'configure_installation'),patch.object(os,'geteuid',return_value=0),patch.object(control,'read_jobs',return_value={'home.artemlab.voice-journal':(path,job)}),patch.object(control,'launch',side_effect=launch),patch.object(sys,'argv',['control','start','home.artemlab.voice-journal']),self.assertRaises(SystemExit)as error:control.main()
+  self.assertEqual(error.exception.code,1)
+ def test_custom_reader_uses_declared_external_data_folder(self):
+  base=self.root/'Custom/test';base.mkdir(parents=True)
+  external=self.root/'ExternalData';external.mkdir();(external/'note.txt').write_text('external contents')
+  (base/'Runtime.plist').write_bytes(plistlib.dumps({'data_directory':str(external)}))
+  meta={'kind':'custom','base':base}
+  self.assertEqual(m.data.list_records(meta,{})['rows'][0]['id'],'note.txt')
+  self.assertEqual(m.data.record(meta,{'id':'note.txt'})['text'],'external contents')
  def test_saving_autostart_does_not_restart_running_service(self):
   path=self.root/'job.plist';job={'RunAtLoad':True,'KeepAlive':True};path.write_bytes(plistlib.dumps(job))
-  with patch.object(control,'BOOT_POLICY',self.root/'boot-policy.plist'),patch.object(os,'geteuid',return_value=0),patch.object(os,'chown'),patch.object(control,'read_jobs',return_value={'home.artemlab.voice-journal':(path,job)}),patch.object(control,'launch')as launch,patch.object(sys,'argv',['control','autostart-off','home.artemlab.voice-journal']),contextlib.redirect_stdout(io.StringIO()):control.main()
+  with patch.object(control,'configure_installation'),patch.object(control,'BOOT_POLICY',self.root/'boot-policy.plist'),patch.object(os,'geteuid',return_value=0),patch.object(os,'chown'),patch.object(control,'read_jobs',return_value={'home.artemlab.voice-journal':(path,job)}),patch.object(control,'launch')as launch,patch.object(sys,'argv',['control','autostart-off','home.artemlab.voice-journal']),contextlib.redirect_stdout(io.StringIO()):control.main()
   launch.assert_not_called();self.assertFalse(plistlib.loads(path.read_bytes())['RunAtLoad']);self.assertFalse(plistlib.loads(path.read_bytes())['KeepAlive'])
 
  def test_resource_graphs_use_process_cpu_and_rss_without_reading_app_data(self):
@@ -93,3 +105,11 @@ class Maintenance(unittest.TestCase):
   resource=plistlib.loads((support/'TunnelResources.plist').read_bytes())
   self.assertEqual(resource['profiles']['real']['rss_kib'],2048)
   self.assertNotIn('unrelated',resource['profiles'])
+
+ def test_names_override_status_without_changing_service_identity(self):
+  (self.root/'Tools').mkdir();label=self.meta['label']
+  (self.root/'Tools/Service-names.plist').write_bytes(plistlib.dumps({label:'Мой журнал'}))
+  result=type('R',(),{'returncode':0,'stdout':plistlib.dumps({'services':[{'label':label,'pid':123,'loaded':True,'enabled':True,'last_exit':''}]})})()
+  with patch.object(m.subprocess,'run',return_value=result):state=m.read_state()
+  self.assertEqual(state['services'][0]['display_name'],'Мой журнал')
+  self.assertEqual(state['services'][0]['label'],label);self.assertEqual(state['services'][0]['pid'],123)
