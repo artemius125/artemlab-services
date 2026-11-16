@@ -9,5 +9,6 @@
   "native_name_dialog_roundtrip": true,
   "python_tests_linux": 127,
   "python_tests_mac": 127,
-  "reboot_requested_pending": true
+  "reboot_requested_pending": false,
+  "reboot_confirmed": true
 }

@@ -1,0 +1,15 @@
+{
+  "reboot_confirmed": true,
+  "new_boottime": "{ sec = 1794838170, usec = 0 } Mon Nov 16 17:09:30 2026",
+  "core_services_running": true,
+  "agent_fresh": true,
+  "active_transports": 2,
+  "user_session_restored": true,
+  "automatic_login_settings_unchanged": true,
+  "application_version": "5.1",
+  "public_http_follow_redirects": {
+    "journal": 200,
+    "tasks": 200,
+    "vault": 200
+  }
+}
