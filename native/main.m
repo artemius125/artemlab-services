@@ -6,6 +6,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/file.h>
+static volatile sig_atomic_t AgentStopping=0;
+static void AgentSignal(int number){AgentStopping=1;}
 
 static NSString *Service=@"ru.artemlab.CloudPubDesk.token";
 static NSString *SupportPath(void) { return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/CloudPub Desk"]; }
@@ -19,18 +22,29 @@ static void DeleteToken(NSString *a) { SecKeychainItemRef item=NULL;if(SecKeycha
 @interface App : NSObject <NSApplicationDelegate,NSTableViewDataSource,NSTableViewDelegate,NSWindowDelegate> {
  NSWindow *window; NSTableView *table; NSTextField *nameField,*portField,*usersField,*statusLabel,*urlLabel,*durationLabel,*tokenHint,*originHint; NSSecureTextField *tokenField; NSPopUpButton *exposure,*auth; NSSlider *duration; NSButton *continuous,*startButton,*stopButton,*saveButton,*removeButton,*openButton,*copyButton; NSTextView *logView; NSMutableArray *profiles; NSMutableDictionary *tasks,*handles,*buffers,*logs,*statuses,*urls,*inputs; BOOL quitting,suppressPublicPrompt; NSMutableArray *controlNonces; NSTimer *pollTimer,*shutdownTimer;
 }
+-(NSString*)selectedID;
 -(NSMutableDictionary *)selected;-(void)persist;-(void)stopID:(NSString *)pid;-(void)loadSelection;-(void)refresh:(id)sender;-(BOOL)save;
 -(void)addProfile:(id)sender;-(void)saveProfile:(id)sender;-(void)removeProfile:(id)sender;-(void)start:(id)sender;-(void)stop:(id)sender;-(void)openURL:(id)sender;-(void)copyURL:(id)sender;-(void)modeChanged:(id)sender;-(void)durationChanged:(id)sender;-(void)showHelp:(id)sender;
+-(NSDictionary*)updateProfile:(NSDictionary*)request;-(NSDictionary*)deleteProfileRequest:(NSDictionary*)request;
 -(void)finishShutdown:(NSTimer*)timer;
 -(void)deskWriteState:(id)sender;-(void)deskPollControl:(id)sender;
 -(void)applyImportedProfile:(NSDictionary *)imported;
 @end
 @implementation App
+#include "profile_commands.inc"
 #include "integration.inc"
 -(NSButton *)button:(NSString *)title frame:(NSRect)r action:(SEL)a view:(NSView *)v { NSButton *b=[[[NSButton alloc]initWithFrame:r]autorelease];[b setTitle:title];[b setBezelStyle:NSRoundedBezelStyle];[b setTarget:self];[b setAction:a];[v addSubview:b];return b; }
 -(NSTextField *)field:(NSRect)r view:(NSView *)v { NSTextField *f=[[[NSTextField alloc]initWithFrame:r]autorelease];[f setFont:[NSFont systemFontOfSize:13]];[v addSubview:f];return f; }
--(void)alert:(NSString *)title text:(NSString *)text { NSAlert *a=[[[NSAlert alloc]init]autorelease];[a setMessageText:title];[a setInformativeText:text];[a addButtonWithTitle:@"Понятно"];[a runModal]; }
+-(void)agentSignalTick:(id)sender{if(AgentStopping)[NSApp terminate:nil];}
+-(void)alert:(NSString *)title text:(NSString *)text {
+#ifdef ARTEMLAB_TUNNEL_AGENT
+ NSString*identity=[self selectedID];if(identity)[statuses setObject:[NSString stringWithFormat:@"Ошибка — %@: %@",title,text]forKey:identity];NSDictionary*d=[NSDictionary dictionaryWithObjectsAndKeys:title,@"title",text,@"message",[NSDate date],@"date",nil];NSString*path=[SupportPath()stringByAppendingPathComponent:@"EngineError.plist"];[d writeToFile:path atomically:YES];chmod([path fileSystemRepresentation],0600);return;
+#endif
+ NSAlert *a=[[[NSAlert alloc]init]autorelease];[a setMessageText:title];[a setInformativeText:text];[a addButtonWithTitle:@"Понятно"];[a runModal]; }
 -(BOOL)confirm:(NSString *)title text:(NSString *)text button:(NSString *)button { 
+#ifdef ARTEMLAB_TUNNEL_AGENT
+return NO;
+#endif
 #ifdef GUI_INTEGRATION_TEST
 if([[[NSProcessInfo processInfo]arguments]containsObject:@"--integration-test"]&&[title isEqual:@"Открыть публичный доступ?"])return YES;
 #endif
@@ -39,6 +53,9 @@ NSAlert *a=[[[NSAlert alloc]init]autorelease];[a setMessageText:title];[a setInf
 -(NSString *)selectedID { return [[self selected]objectForKey:@"id"]; }
 -(void)persist { NSString *dir=SupportPath();[[NSFileManager defaultManager]createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0700] forKey:NSFilePosixPermissions] error:NULL];chmod([dir fileSystemRepresentation],0700);NSString *p=[dir stringByAppendingPathComponent:@"Profiles.plist"];NSString *tmp=[dir stringByAppendingPathComponent:@"Profiles.pending"];if([profiles writeToFile:tmp atomically:NO]){chmod([tmp fileSystemRepresentation],0600);rename([tmp fileSystemRepresentation],[p fileSystemRepresentation]);}else [self alert:@"Не удалось сохранить" text:@"Проверьте доступ к папке настроек приложения."]; }
 -(void)applicationDidFinishLaunching:(NSNotification *)n {
+#ifdef ARTEMLAB_TUNNEL_AGENT
+ signal(SIGTERM,AgentSignal);signal(SIGINT,AgentSignal);[NSTimer scheduledTimerWithTimeInterval:.1 target:self selector:@selector(agentSignalTick:)userInfo:nil repeats:YES];
+#endif
  controlNonces=[[NSMutableArray alloc]init];[NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(deskPollControl:)userInfo:nil repeats:YES];[NSTimer scheduledTimerWithTimeInterval:3 target:self selector:@selector(deskWriteState:)userInfo:nil repeats:YES];
  profiles=[[NSMutableArray alloc]init];tasks=[[NSMutableDictionary alloc]init];inputs=[[NSMutableDictionary alloc]init];handles=[[NSMutableDictionary alloc]init];buffers=[[NSMutableDictionary alloc]init];logs=[[NSMutableDictionary alloc]init];statuses=[[NSMutableDictionary alloc]init];urls=[[NSMutableDictionary alloc]init];
  NSArray *stored=[NSArray arrayWithContentsOfFile:[SupportPath() stringByAppendingPathComponent:@"Profiles.plist"]];for(NSDictionary *p in stored){if([p isKindOfClass:[NSDictionary class]]&&[[p objectForKey:@"id"]isKindOfClass:[NSString class]])[profiles addObject:[[p mutableCopy]autorelease]];}
@@ -143,4 +160,12 @@ if([[[NSProcessInfo processInfo]arguments]containsObject:@"--integration-test"])
 #include "desk_engine.inc"
 
 @end
-int main(int argc,const char *argv[]){NSAutoreleasePool *p=[[NSAutoreleasePool alloc]init];[NSApplication sharedApplication];if(argc>1&&strcmp(argv[1],"--keychain-test")==0){NSString *account=[@"self-test-" stringByAppendingString:NewID()];NSString *sentinel=@"SYNTHETIC-KEYCHAIN-TEST-NOT-A-REAL-TOKEN";OSStatus e=PutToken(account,sentinel);BOOL ok=e==errSecSuccess&&[GetToken(account)isEqual:sentinel];DeleteToken(account);ok=ok&&GetToken(account)==nil;printf("KEYCHAIN_SELF_TEST_%s status=%d\n",ok?"OK":"FAILED",(int)e);[p drain];return ok?0:1;}App *app=[[App alloc]init];[NSApp setDelegate:app];[NSApp run];[app release];[p drain];return 0;}
+int main(int argc,const char *argv[]){
+#ifdef ARTEMLAB_TUNNEL_AGENT
+ NSAutoreleasePool*lockPool=[NSAutoreleasePool new];(void)lockPool;mkdir([SupportPath()fileSystemRepresentation],0700);NSString*lockPath=[SupportPath()stringByAppendingPathComponent:@"Agent.lock"];int lockFD=open([lockPath fileSystemRepresentation],O_CREAT|O_RDWR|O_NOFOLLOW,0600);struct stat lockStat;if(lockFD<0||fstat(lockFD,&lockStat)||!S_ISREG(lockStat.st_mode)||lockStat.st_uid!=getuid()||(lockStat.st_mode&0777)!=0600||flock(lockFD,LOCK_EX|LOCK_NB))return 73;
+#endif
+NSAutoreleasePool *p=[[NSAutoreleasePool alloc]init];[NSApplication sharedApplication];
+#ifdef ARTEMLAB_TUNNEL_AGENT
+if([[[NSProcessInfo processInfo]arguments]containsObject:@"--authorize-only"]){BOOL ok=DeskControlKey()!=nil;NSUInteger checked=0;for(NSDictionary*profile in[NSArray arrayWithContentsOfFile:[SupportPath()stringByAppendingPathComponent:@"Profiles.plist"]])if([[profile objectForKey:@"hasToken"]boolValue]){ok=GetToken(CredentialAccount(profile))!=nil&&ok;checked++;}NSString*path=[SupportPath()stringByAppendingPathComponent:@"AgentAuthorization.plist"];[[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok],@"ready",[NSNumber numberWithUnsignedInteger:checked],@"profiles",nil]writeToFile:path atomically:YES];chmod([path fileSystemRepresentation],0600);[p drain];return ok?0:1;}
+#endif
+if(argc>1&&strcmp(argv[1],"--keychain-test")==0){NSString *account=[@"self-test-" stringByAppendingString:NewID()];NSString *sentinel=@"SYNTHETIC-KEYCHAIN-TEST-NOT-A-REAL-TOKEN";OSStatus e=PutToken(account,sentinel);BOOL ok=e==errSecSuccess&&[GetToken(account)isEqual:sentinel];DeleteToken(account);ok=ok&&GetToken(account)==nil;printf("KEYCHAIN_SELF_TEST_%s status=%d\n",ok?"OK":"FAILED",(int)e);[p drain];return ok?0:1;}App *app=[[App alloc]init];[NSApp setDelegate:app];[NSApp run];[app release];[p drain];return 0;}

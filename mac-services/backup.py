@@ -3,7 +3,7 @@
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
 from zoneinfo import ZoneInfo
-import os,sqlite3,shutil,sys,plistlib,fcntl,re
+import os,sqlite3,shutil,sys,plistlib,fcntl,re,tempfile
 ROOT=Path.home()/'Servers'
 APPS={'journal':('Voice Journal',['journal.sqlite3','journal.agent.sqlite3']),'tasks':('Task Tracker',['spisok.sqlite3'])}
 def policy(key):
@@ -32,9 +32,13 @@ def save_policy(key,value):
         except FileNotFoundError:all_policies={}
         all_policies[key]=value;atomic_plist(path,all_policies)
 def atomic_plist(path,value):
-    pending=path.with_suffix('.pending')
-    with pending.open('wb')as out:plistlib.dump(value,out)
-    os.chmod(pending,0o600);os.replace(pending,path)
+    fd,pending=tempfile.mkstemp(prefix='.'+path.name+'-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'wb')as out:plistlib.dump(value,out)
+        os.replace(pending,path)
+    finally:
+        if os.path.exists(pending):os.unlink(pending)
+
 def backup(key):
     folder,names=APPS[key];base=ROOT/folder
     if not(base/'Data'/names[0]).is_file():raise FileNotFoundError('primary database is missing')

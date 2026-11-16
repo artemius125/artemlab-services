@@ -68,3 +68,16 @@ class Maintenance(unittest.TestCase):
   path=self.root/'job.plist';job={'RunAtLoad':True,'KeepAlive':True};path.write_bytes(plistlib.dumps(job))
   with patch.object(control,'BOOT_POLICY',self.root/'boot-policy.plist'),patch.object(os,'geteuid',return_value=0),patch.object(os,'chown'),patch.object(control,'read_jobs',return_value={'home.artemlab.voice-journal':(path,job)}),patch.object(control,'launch')as launch,patch.object(sys,'argv',['control','autostart-off','home.artemlab.voice-journal']),contextlib.redirect_stdout(io.StringIO()):control.main()
   launch.assert_not_called();self.assertFalse(plistlib.loads(path.read_bytes())['RunAtLoad']);self.assertFalse(plistlib.loads(path.read_bytes())['KeepAlive'])
+
+ def test_resource_graphs_use_process_cpu_and_rss_without_reading_app_data(self):
+  (self.root/'Tools').mkdir();now=time.time()
+  with sqlite3.connect(self.root/'Tools/Service-resources.sqlite3')as db:
+   db.execute('CREATE TABLE resources(label TEXT,t REAL,pid INTEGER,cpu REAL,rss INTEGER,PRIMARY KEY(label,t))')
+   db.executemany('INSERT INTO resources VALUES(?,?,?,?,?)',[(self.meta['label'],now-50,101,15,51200),(self.meta['label'],now-20,101,25,61440)])
+  with patch.object(m.data,'publications',return_value={'rows':[],'port':0}),patch.object(m,'health',return_value='not-network'),patch.object(m.data,'database',side_effect=AssertionError('application content must not be read')):r=m.overview(self.meta,{'hours':1})
+  self.assertEqual([p['in']for p in r['cpu_series']],[15,25]);self.assertEqual([p['in']for p in r['ram_series']],[50,60])
+ def test_standalone_resource_sampling_needs_no_gui(self):
+  (self.root/'Tools').mkdir();rows=[dict(label=self.meta['label'],pid=101,loaded=True,enabled=True,cpu='12.5',rss_kib=51200,uptime='00:30')]
+  result=type('Result',(),{'returncode':0,'stdout':plistlib.dumps({'services':rows})})()
+  with patch.object(m.subprocess,'run',return_value=result):m.read_state(sample=True)
+  with sqlite3.connect(self.root/'Tools/Service-resources.sqlite3')as db:self.assertEqual(db.execute('select cpu,rss from resources').fetchone(),(12.5,51200))

@@ -8,7 +8,7 @@ import desk_data as data
 import backup
 ROOT=data.ROOT
 NAMES={'home.artemlab.voice-journal':'Бортовой журнал','home.artemlab.task-tracker':'Task Tracker','home.artemlab.repovault':'RepoVault','home.artemlab.cooling':'Охлаждение Mac mini','home.artemlab.fail2ban':'Защита SSH','home.artemlab.personal-apps-backup':'Резервное копирование'}
-def read_state():
+def read_state(sample=False):
     r=subprocess.run(['/usr/bin/sudo','-n','/usr/local/libexec/artemlab-services','status'],capture_output=True,timeout=15)
     if r.returncode:raise ValueError('Не удалось обновить состояние служб.')
     rows=plistlib.loads(r.stdout)['services']
@@ -26,6 +26,33 @@ def read_state():
             fd=os.open(path,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
             with os.fdopen(fd,'a')as f:f.write(datetime.now(data.TZ).strftime('%Y-%m-%d %H:%M:%S')+' '+('Процесс запущен, PID '+str(row['pid'])if row['pid']else'Процесс не запущен')+'; автозапуск '+('включён'if row['enabled']else'выключен')+'; последний код выхода '+str(row.get('last_exit','—'))+'\n')
     backup.atomic_plist(previous_path,current)
+    if sample:
+        history=ROOT/'Tools/Service-resources.sqlite3'
+        fd=os.open(history,os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600);os.close(fd)
+        now=time.time()
+        with sqlite3.connect(history,timeout=2)as db:
+            db.execute('CREATE TABLE IF NOT EXISTS resources(label TEXT,t REAL,pid INTEGER,cpu REAL,rss INTEGER,PRIMARY KEY(label,t))')
+            db.execute('CREATE INDEX IF NOT EXISTS resources_time ON resources(t)')
+            for row in rows:
+                last=db.execute('SELECT max(t) FROM resources WHERE label=?',(row['label'],)).fetchone()[0]or 0
+                if now-last>=25:db.execute('INSERT INTO resources VALUES(?,?,?,?,?)',(row['label'],now,row['pid'],float(row['cpu']),int(row['rss_kib'])))
+            db.execute('DELETE FROM resources WHERE t<?',(now-30*86400,))
+    process_ids=set();worker_map={}
+    try:
+        engine=data.read_plist(data.SUPPORT/'EngineState.plist');agent_pid=int(engine.get('agent_pid',0))
+        if agent_pid>1:process_ids.add(agent_pid)
+        for path in(data.SUPPORT/'Statistics').glob('*.plist'):
+            st=data.read_plist(path);pid=int(st.get('worker_pid',0))
+            if time.time()-st.get('updated',0)<15 and pid>1:process_ids.add(pid);worker_map[path.stem]=pid
+        metrics={}
+        if process_ids:
+            r=subprocess.run(['/bin/ps','-p',','.join(str(p)for p in sorted(process_ids)),'-o','pid=,rss=,%cpu=,etime='],capture_output=True,text=True,timeout=2)
+            for line in r.stdout.splitlines():
+                values=line.split()
+                if len(values)==4:metrics[int(values[0])]={'rss_kib':int(values[1]),'cpu':values[2],'uptime':values[3]}
+        resource={'agent':metrics.get(agent_pid,{}),'profiles':{key:metrics.get(pid,{})for key,pid in worker_map.items()},'updated':time.time()}
+        backup.atomic_plist(data.SUPPORT/'TunnelResources.plist',resource)
+    except (OSError,ValueError,KeyError,subprocess.TimeoutExpired):pass
     return {'services':rows}
 def request_period(params):
     hours=params.get('hours',24)
@@ -89,7 +116,15 @@ def overview(meta,params):
         key=(int((point['t']-start)//step),point['session']);b=buckets.setdefault(key,dict(point,n=0));n=b['n'];b['in']=(b['in']*n+point['in'])/(n+1);b['out']=(b['out']*n+point['out'])/(n+1);b['n']=n+1;b['t']=point['t']
     points=sorted(buckets.values(),key=lambda p:p['t'])
     for point in points:point['gap_seconds']=step*1.8
-    return {'publications':pub['rows'],'port':port,'health':health(meta,port),'traffic':dict(totals,active=current.get('active',0)if time.time()-last_update<15 else 0),'series':points,'range_start':start,'range_end':end,'message':'Измерения сохраняются до 30 дней. Пробелы на графике — нет измерений. Счётчик соединений не означает число посетителей.','local_address':('127.0.0.1:'+str(port))if port else'','has_samples':bool(points)}
+    cpu_series=[];ram_series=[];resource_db=ROOT/'Tools/Service-resources.sqlite3'
+    if resource_db.exists():
+        try:
+            with contextlib.closing(sqlite3.connect('file:'+str(resource_db)+'?mode=ro',uri=True,timeout=2))as db:
+                for t,pid,cpu,rss in db.execute('SELECT avg(t),pid,avg(cpu),avg(rss) FROM resources WHERE label=? AND t>=? AND t<=? GROUP BY cast((t-?)/? AS INTEGER),pid ORDER BY avg(t)',(meta['label'],start,end,start,step)):
+                    cpu_series.append(dict(t=t,session=str(pid),gap_seconds=step*1.8,**{'in':cpu,'out':0}))
+                    ram_series.append(dict(t=t,session=str(pid),gap_seconds=step*1.8,**{'in':rss/1024,'out':0}))
+        except sqlite3.Error:pass
+    return {'cpu_series':cpu_series,'ram_series':ram_series,'publications':pub['rows'],'port':port,'health':health(meta,port),'traffic':dict(totals,active=current.get('active',0)if time.time()-last_update<15 else 0),'series':points,'range_start':start,'range_end':end,'message':'Измерения сохраняются до 30 дней. Пробелы на графике — нет измерений. Счётчик соединений не означает число посетителей.','local_address':('127.0.0.1:'+str(port))if port else'','has_samples':bool(points)}
 
 def backup_result(meta,params):
     key=meta['kind']
@@ -178,7 +213,7 @@ def main():
     if len(raw)>32768:raise ValueError('Слишком большой запрос.')
     params=plistlib.loads(raw)if raw else{}
     if not isinstance(params,dict):raise ValueError('Неверные параметры.')
-    if action=='status':result=read_state()
+    if action in('status','sample'):result=read_state(sample=action=='sample')
     else:
         meta=data.metadata(label)
         actions={'overview':overview,'backups':backup_result,'logs':logs,'verify':verify,'backup-now':create_backup}
@@ -189,4 +224,5 @@ if __name__=='__main__':
     try:main()
     except Exception as e:
         message=str(e)if isinstance(e,ValueError)else'Операция не выполнена. Проверьте доступ к службе и её файлам.'
+        if len(sys.argv)>1 and sys.argv[1]=='sample':print('RESOURCE_SAMPLING_FAILED: '+message,file=sys.stderr)
         sys.stdout.buffer.write(plistlib.dumps({'ok':False,'error':message},fmt=plistlib.FMT_BINARY));sys.exit(1)

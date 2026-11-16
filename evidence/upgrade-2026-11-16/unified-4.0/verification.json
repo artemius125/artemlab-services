@@ -1,0 +1,12 @@
+{
+  "profiles_preserved": true,
+  "profile_count": 3,
+  "agent_pid": 32452,
+  "sampler_age_seconds": 7.9,
+  "legacy_app_retired": true,
+  "legacy_launch_job_removed": true,
+  "signatures_valid": true,
+  "python_tests_mac": 78,
+  "native_policy_tests": "passed",
+  "synthetic_profile_and_token_removed": true
+}

@@ -9,6 +9,7 @@ import ssl
 import sys
 import time
 import re
+import errno
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import legacy_client as core
@@ -43,7 +44,13 @@ async def run(payload, control=None):
         core.validate_config(payload['config'], app_auth)
         from repovault_bridge import RepoVaultBridge
         bridge = RepoVaultBridge(Path(__file__).with_name('repovault-cert.pem'),listen_port=18443)
-        port = await bridge.start()
+        for attempt in range(12):
+            if os.getppid()!=parent:raise core.SecurityError('parent disappeared before bridge startup')
+            try:
+                port=await bridge.start();break
+            except OSError as error:
+                if error.errno!=errno.EADDRINUSE or attempt==11:raise
+                await asyncio.sleep(1)
         class RepoConnector(core.Connector):
             def __init__(self,*args):
                 super().__init__(*args)

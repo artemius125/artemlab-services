@@ -1,0 +1,24 @@
+// Metadata only: tokens enter Keychain in the front end, never this IPC packet.
+-(NSDictionary*)updateProfile:(NSDictionary*)request {
+ NSString*identity=[request objectForKey:@"id"];BOOL strictID=[identity isKindOfClass:[NSString class]]&&[[NSPredicate predicateWithFormat:@"SELF MATCHES %@",@"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"]evaluateWithObject:identity];CFUUIDRef uuid=strictID?CFUUIDCreateFromString(NULL,(CFStringRef)identity):NULL;if(!uuid)return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",@"Неверный профиль.",@"message",nil];CFRelease(uuid);
+ NSMutableDictionary*profile=nil;for(NSMutableDictionary*p in profiles)if([[p objectForKey:@"id"]isEqual:identity])profile=p;
+ if([tasks objectForKey:identity])return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",@"Сначала отключите профиль. Работающий туннель не перенастраивается незаметно.",@"message",nil];
+ NSDictionary*fields=[request objectForKey:@"fields"];if(![fields isKindOfClass:[NSDictionary class]])return[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",@"Неверные настройки.",@"message",nil];NSString*name=[fields objectForKey:@"name"],*users=[fields objectForKey:@"users"],*authMode=[fields objectForKey:@"auth"];
+ NSNumber*port=[fields objectForKey:@"port"],*pub=[fields objectForKey:@"public"],*automatic=[fields objectForKey:@"autoResume"],*continuousValue=[fields objectForKey:@"continuous"],*minutes=[fields objectForKey:@"minutes"];
+ BOOL valid=[fields isKindOfClass:[NSDictionary class]]&&[name isKindOfClass:[NSString class]]&&[name length]>0&&[name length]<=80&&[name rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location==NSNotFound&&[users isKindOfClass:[NSString class]]&&[users length]<=4096&&[port isKindOfClass:[NSNumber class]]&&[port intValue]>=1024&&[port intValue]<=65535&&([authMode isEqual:@"form"]||[authMode isEqual:@"basic"])&&[pub isKindOfClass:[NSNumber class]]&&[automatic isKindOfClass:[NSNumber class]]&&[continuousValue isKindOfClass:[NSNumber class]]&&[minutes isKindOfClass:[NSNumber class]]&&[minutes intValue]>=5&&[minutes intValue]<=60;
+ BOOL pinned=[profile objectForKey:@"adapter"]!=nil;
+ if(!valid||(!pinned&&![pub boolValue]&&![users length]))return[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",@"Проверьте название, порт и пользователей личного доступа.",@"message",nil];
+ NSString*account=profile?CredentialAccount(profile):identity;
+ NSString*token=GetToken(account);if(![token length])return[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",@"Токен недоступен в Связке ключей.",@"message",nil];
+ NSMutableDictionary*original=profile;
+ if(!profile){if([profiles count]>=16)return[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",@"Можно сохранить до 16 профилей.",@"message",nil];profile=[NSMutableDictionary dictionaryWithObjectsAndKeys:identity,@"id",identity,@"credentialID",[NSNumber numberWithBool:YES],@"persistent",nil];}else profile=[[profile mutableCopy]autorelease];
+ [profile setObject:name forKey:@"name"];[profile setObject:automatic forKey:@"autoResume"];[profile setObject:continuousValue forKey:@"continuous"];[profile setObject:minutes forKey:@"minutes"];[profile setObject:[NSNumber numberWithBool:YES] forKey:@"hasToken"];
+ if(!pinned){[profile setObject:port forKey:@"port"];[profile setObject:pub forKey:@"public"];[profile setObject:users forKey:@"users"];[profile setObject:authMode forKey:@"auth"];}
+ NSData*signature=DeskSignProfile(profile);if(!signature)return[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",@"Не удалось подписать настройки.",@"message",nil];[profile setObject:signature forKey:@"securitySignature"];if(original)[profiles replaceObjectAtIndex:[profiles indexOfObjectIdenticalTo:original]withObject:profile];else[profiles addObject:profile];[self persist];[table reloadData];
+ return[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"ok",@"Настройки сохранены. Подключение запускается отдельной кнопкой.",@"message",nil];
+}
+-(NSDictionary*)deleteProfileRequest:(NSDictionary*)request{
+ NSString*identity=[request objectForKey:@"id"];NSMutableDictionary*found=nil;for(NSMutableDictionary*p in profiles)if([[p objectForKey:@"id"]isEqual:identity])found=p;
+ if(!found||[found objectForKey:@"adapter"]||[tasks objectForKey:identity])return[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",@"Закреплённый или работающий профиль удалить нельзя. Его можно отключить.",@"message",nil];
+ DeleteToken(CredentialAccount(found));[profiles removeObjectIdenticalTo:found];[self persist];[table reloadData];return[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"ok",@"Профиль удалён. Локальная служба не изменялась.",@"message",nil];
+}
