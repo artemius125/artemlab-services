@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/artem</string>
+		<key>PATH</key>
+		<string>/opt/local/bin:/usr/bin:/bin</string>
+		<key>TZ</key>
+		<string>Europe/Moscow</string>
+	</dict>
+	<key>GroupName</key>
+	<string>staff</string>
+	<key>Label</key>
+	<string>home.artemlab.personal-apps-backup</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/local/bin/python3.12</string>
+		<string>-I</string>
+		<string>-B</string>
+		<string>/Users/artem/Servers/Tools/backup.py</string>
+		<string>--if-due</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/Users/artem/Servers/Logs/backup-errors.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/artem/Servers/Logs/backup.log</string>
+	<key>StartInterval</key>
+	<integer>3600</integer>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>UserName</key>
+	<string>artem</string>
+</dict>
+</plist>

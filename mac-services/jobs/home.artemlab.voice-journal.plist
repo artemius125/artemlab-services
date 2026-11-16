@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/artem</string>
+		<key>PATH</key>
+		<string>/opt/local/bin:/usr/bin:/bin</string>
+		<key>PYTHONDONTWRITEBYTECODE</key>
+		<string>1</string>
+		<key>SSL_CERT_FILE</key>
+		<string>/opt/local/share/curl/curl-ca-bundle.crt</string>
+		<key>TZ</key>
+		<string>Europe/Moscow</string>
+	</dict>
+	<key>GroupName</key>
+	<string>staff</string>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>home.artemlab.voice-journal</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/local/bin/python3.12</string>
+		<string>-I</string>
+		<string>-B</string>
+		<string>-u</string>
+		<string>/Users/artem/Servers/Voice Journal/Source/journal_server.py</string>
+		<string>--host</string>
+		<string>127.0.0.1</string>
+		<string>--port</string>
+		<string>8787</string>
+		<string>--data</string>
+		<string>/Users/artem/Servers/Voice Journal/Data</string>
+		<string>--cert</string>
+		<string>/Users/artem/Servers/Voice Journal/Config/server.crt</string>
+		<string>--key</string>
+		<string>/Users/artem/Servers/Voice Journal/Config/server.key</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>256</integer>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/Users/artem/Servers/Voice Journal/Logs/stderr.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/artem/Servers/Voice Journal/Logs/stdout.log</string>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>UserName</key>
+	<string>artem</string>
+	<key>WorkingDirectory</key>
+	<string>/Users/artem/Servers/Voice Journal/Source</string>
+</dict>
+</plist>

@@ -1,0 +1,28 @@
+import importlib.util,os,sys,tempfile,unittest
+from pathlib import Path
+spec=importlib.util.spec_from_file_location('service_control',Path(__file__).resolve().parents[1]/'mac-services/service-control.py')
+policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+class FactoryPolicy(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+  self.program=Path(self.tmp.name)/'script with spaces.py';self.program.write_text('print("test")')
+  self.data={'name':'Мой сервер','program':str(self.program),'working_dir':self.tmp.name,'runtime':'python','arguments':['--title','two words','$(not-a-shell-command)'],'port':9001,'autostart':True}
+ def test_python_keeps_arguments_separate_and_does_not_eval_shell(self):
+  name,args,cwd,port,auto=policy.validate_request(self.data)
+  self.assertEqual(args[:4],['/opt/local/bin/python3.12','-B','-u',str(self.program)])
+  self.assertEqual(args[-2:],['two words','$(not-a-shell-command)']);self.assertTrue(auto)
+ def test_shell_uses_file_instead_of_command_string(self):
+  self.data['runtime']='shell';args=policy.validate_request(self.data)[1]
+  self.assertEqual(args[:2],['/bin/bash',str(self.program)]);self.assertNotIn('-c',args)
+ def test_privilege_fields_are_not_accepted_as_job_configuration(self):
+  self.data.update(UserName='root',Label='com.apple.launchd',ProgramArguments=['/bin/sh','-c','bad'])
+  result=policy.validate_request(self.data)
+  self.assertEqual(result[1][0],'/opt/local/bin/python3.12');self.assertNotIn('root',repr(result))
+ def test_malformed_or_unbounded_input_is_rejected(self):
+  for key,value in [('name','bad\nname'),('name','x'*81),('runtime','root-shell'),('program','relative.py'),('arguments','--not-array'),('arguments',['a\0b']),('arguments',['a']*129),('port',22),('port',True),('autostart','yes'),('working_dir','relative')]:
+   d=dict(self.data);d[key]=value
+   with self.subTest(key=key,value=repr(value)[:35]),self.assertRaises(ValueError):policy.validate_request(d)
+ def test_binary_needs_execute_permission(self):
+  self.data['runtime']='executable'
+  with self.assertRaises(ValueError):policy.validate_request(self.data)
+  self.program.chmod(0o700);self.assertEqual(policy.validate_request(self.data)[1][0],str(self.program))

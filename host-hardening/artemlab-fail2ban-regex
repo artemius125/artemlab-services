@@ -1,0 +1,5 @@
+#!/opt/local/bin/python3.12 -I
+import sys
+sys.path.insert(0,"/usr/local/libexec/artemlab/fail2ban-1.1.1")
+from fail2ban.client.fail2banregex import exec_command_line
+exec_command_line(sys.argv)

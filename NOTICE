@@ -1,0 +1,12 @@
+Experimental CloudPub protocol implementation, 2026.
+The protocol schema in protocol-reference.proto is from:
+https://github.com/ermak-dev/cloudpub
+commit 8782c782763a9ee25b52a1c7dab0d4c257ad6067, version 3.2.2.
+Upstream is licensed under Apache License 2.0; see LICENSE.
+legacy_client.py implements a limited subset of that protocol in Python.
+The bundled websockets 17.4 dependency retains its license in
+vendor/websockets-17.4.dist-info/licenses/LICENSE.
+This is an unofficial compatibility experiment, not an official CloudPub client.
+
+HTTPS adapter additionally bundles h11 0.16.0 (MIT); its license is retained
+in vendor/h11-0.16.0.dist-info/licenses/LICENSE.txt.

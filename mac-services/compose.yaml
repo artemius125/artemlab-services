@@ -1,0 +1,42 @@
+# Linux Docker host. Stop native instances before binding the same ports.
+services:
+  journal:
+    image: artemlab-personal-python:3.12
+    build:
+      context: ./Tools/docker-runtime
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    working_dir: /app
+    command: ["python", "-I", "-B", "-u", "/app/journal_server.py", "--host", "127.0.0.1", "--port", "8787", "--data", "/data", "--cert", "/config/server.crt", "--key", "/config/server.key"]
+    network_mode: host
+    volumes:
+      - "./Voice Journal/Source:/app:ro"
+      - "./Voice Journal/Data:/data"
+      - "./Voice Journal/Config:/config:ro"
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+  tasks:
+    image: artemlab-personal-python:3.12
+    build:
+      context: ./Tools/docker-runtime
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    working_dir: /srv/task/Source
+    command: ["python", "-I", "-B", "-u", "/runner/run-task-tls.py", "--host", "127.0.0.1", "--port", "8788", "--data", "/srv/task/Data", "--token-file", "/srv/task/Config/token"]
+    environment:
+      ARTEMLAB_TASK_ROOT: /srv/task
+      ARTEMLAB_JOURNAL_CERT: /journal/server.crt
+    network_mode: host
+    volumes:
+      - "./Task Tracker/Source:/srv/task/Source:ro"
+      - "./Task Tracker/Data:/srv/task/Data"
+      - "./Task Tracker/Config:/srv/task/Config:ro"
+      - "./Tools/run-task-tls.py:/runner/run-task-tls.py:ro"
+      - "./Tools/local_journal.py:/runner/local_journal.py:ro"
+      - "./Voice Journal/Config/server.crt:/journal/server.crt:ro"
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]

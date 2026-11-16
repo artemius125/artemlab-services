@@ -1,0 +1,70 @@
+import contextlib,importlib.util,io,json,os,plistlib,sqlite3,sys,tempfile,time,unittest
+from pathlib import Path
+from unittest.mock import patch
+BASE=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(BASE/'mac-services'));sys.path.insert(0,str(BASE/'native'))
+import maintenance as m
+import backup
+import traffic_stats
+spec=importlib.util.spec_from_file_location('control_v31',BASE/'mac-services/service-control.py');control=importlib.util.module_from_spec(spec);spec.loader.exec_module(control)
+class Maintenance(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
+  for module,name in ((m,'ROOT'),(m.data,'ROOT'),(backup,'ROOT')):
+   p=patch.object(module,name,self.root);p.start();self.addCleanup(p.stop)
+  support=self.root/'support';(support/'Statistics').mkdir(parents=True)
+  p=patch.object(m.data,'SUPPORT',support);p.start();self.addCleanup(p.stop)
+  self.meta={'kind':'journal','base':self.root/'Voice Journal','label':'home.artemlab.voice-journal','job':{},'logs':[]}
+  for folder,files in backup.APPS.values():
+   (self.root/folder/'Data').mkdir(parents=True);(self.root/folder/'Config').mkdir()
+   for name in files:
+    with sqlite3.connect(self.root/folder/'Data'/name)as db:db.execute('create table t(value)');db.execute('insert into t values(42)')
+ def policy(self,**values):
+  cfg=backup.policy('journal');cfg.update(values);backup.save_policy('journal',cfg)
+ def run_backup(self,*args):
+  with patch.object(sys,'argv',['backup.py',*args]),contextlib.redirect_stdout(io.StringIO()):backup.main()
+ def test_disabled_automatic_copy_still_allows_manual_copy(self):
+  self.policy(enabled=False);self.run_backup('--if-due');self.assertFalse((self.meta['base']/'Backups').exists())
+  self.run_backup('journal');self.assertEqual(len(list((self.meta['base']/'Backups').iterdir())),1)
+ def test_new_destination_and_old_archive_are_both_accessible(self):
+  self.run_backup('journal');first=next((self.meta['base']/'Backups').iterdir())
+  target=self.root/'External';target.mkdir();self.policy(destination=str(target));self.run_backup('journal')
+  rows=m.backup_result(self.meta,{})['rows'];self.assertEqual(len(rows),2)
+  self.assertTrue(m.selected_backup(self.meta,{'path':str(first)}).exists())
+ def test_retention_never_deletes_old_unmarked_copies_or_last_good_copy(self):
+  self.policy(retention_days=7);self.run_backup('journal');base=self.meta['base']/'Backups';current=next(base.iterdir());old=base/'20200101T000000-000001Z';old.mkdir();(old/'COMPLETE.plist').write_bytes(plistlib.dumps({'verified':True,'files':backup.APPS['journal'][1]}))
+  backup.prune('journal',current);self.assertTrue(old.exists());self.assertTrue(current.exists())
+ def test_working_data_cannot_become_backup_destination(self):
+  with self.assertRaises(ValueError):self.policy(destination=str(self.meta['base']/'Data'))
+ def test_period_filters_timestamps_and_excludes_unknown_dates(self):
+  log=self.root/'service.log';log.write_text('old line without date\n2001-01-01 00:00:00 old event\n'+m.datetime.now(m.data.TZ).strftime('%Y-%m-%d %H:%M:%S')+' current event\n')
+  meta=dict(self.meta,logs=[{'path':str(log),'name':'test'}])
+  with patch.object(m.data,'publications',return_value={'rows':[]}):r=m.logs(meta,{'hours':1})
+  self.assertIn('current event',r['text']);self.assertNotIn('old event',r['text']);self.assertNotIn('without date',r['text']);self.assertIn('без даты: 1',r['message'])
+ def test_overview_reads_operational_metrics_without_application_database(self):
+  ident='12345678-1234-4234-8234-123456789abc';support=m.data.SUPPORT;now=time.time()
+  (support/'Profiles.plist').write_bytes(plistlib.dumps([{'id':ident,'adapter':'personal-apps','port':8787}]))
+  samples=[]
+  for t,session,n in[(now-100,1,100),(now-70,1,400),(now-40,2,10),(now-10,2,70)]:samples.append({'t':t,'since':session,'routes':{'j':{'local_port':8787,'bytes_in':n,'bytes_out':n*2,'connections':n,'active':0}}})
+  (support/'Statistics'/(ident+'.history.jsonl')).write_text('\n'.join(json.dumps(x)for x in samples))
+  (support/'Statistics'/(ident+'.plist')).write_bytes(plistlib.dumps({'updated':now,'routes':samples[-1]['routes']}))
+  with patch.object(m,'health',return_value='ok'),patch.object(m.data,'database',side_effect=AssertionError('must not read application data')):r=m.overview(self.meta,{'hours':1})
+  self.assertEqual(r['traffic']['bytes_in'],360);self.assertEqual(len(r['series']),2)
+ def test_sqlite_history_survives_worker_restart_without_counting_counter_reset(self):
+  with patch.dict(os.environ,{'HOME':str(self.root)}),patch.dict(traffic_stats._LAST_HISTORY,{},clear=True):
+   row={'local_port':8787,'connections':2,'bytes_in':50,'bytes_out':70,'active':0}
+   traffic_stats.save('12345678-1234-4234-8234-123456789abc',{'j':row},1)
+   path=self.root/'Library/Application Support/CloudPub Desk/Statistics/History.sqlite3'
+   self.assertEqual(path.stat().st_mode&0o777,0o600)
+   with sqlite3.connect(path)as db:self.assertEqual(db.execute('select bytes_in from samples').fetchone()[0],50)
+ def test_stop_does_not_change_boot_policy(self):
+  path=self.root/'job.plist';job={'RunAtLoad':True,'KeepAlive':True};path.write_bytes(plistlib.dumps(job));calls=[]
+  def launch(*args):
+   calls.append(args)
+   return type('R',(),{'returncode':0,'stdout':''})()
+  with patch.object(os,'geteuid',return_value=0),patch.object(control,'read_jobs',return_value={'home.artemlab.voice-journal':(path,job)}),patch.object(control,'launch',side_effect=launch),patch.object(sys,'argv',['control','stop','home.artemlab.voice-journal']),contextlib.redirect_stdout(io.StringIO()):control.main()
+  self.assertEqual(calls,[('unload',str(path))]);self.assertEqual(plistlib.loads(path.read_bytes()),job)
+ def test_saving_autostart_does_not_restart_running_service(self):
+  path=self.root/'job.plist';job={'RunAtLoad':True,'KeepAlive':True};path.write_bytes(plistlib.dumps(job))
+  with patch.object(control,'BOOT_POLICY',self.root/'boot-policy.plist'),patch.object(os,'geteuid',return_value=0),patch.object(os,'chown'),patch.object(control,'read_jobs',return_value={'home.artemlab.voice-journal':(path,job)}),patch.object(control,'launch')as launch,patch.object(sys,'argv',['control','autostart-off','home.artemlab.voice-journal']),contextlib.redirect_stdout(io.StringIO()):control.main()
+  launch.assert_not_called();self.assertFalse(plistlib.loads(path.read_bytes())['RunAtLoad']);self.assertFalse(plistlib.loads(path.read_bytes())['KeepAlive'])

@@ -1,0 +1,7 @@
+[Definition]
+logtarget = SYSLOG
+syslogsocket = /var/run/syslog
+socket = /var/run/artemlab-fail2ban/fail2ban.sock
+pidfile = /var/run/artemlab-fail2ban/fail2ban.pid
+dbfile = /var/db/artemlab-fail2ban/fail2ban.sqlite3
+allowipv6 = no

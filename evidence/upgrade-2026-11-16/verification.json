@@ -1,0 +1,51 @@
+{
+  "date": "2026-11-16",
+  "versions": {
+    "CloudPub Desk": "1.5",
+    "Сервисы ArtemLab": "3.1"
+  },
+  "python_tests": 76,
+  "platforms": [
+    "Linux Python 3.12",
+    "Mac OS X Server 10.6.8 Python 3.12"
+  ],
+  "native_shutdown_seconds": {
+    "fast_two_workers": 0.103,
+    "hung_two_workers": 3.102,
+    "installed_client_real_quit": 0.303
+  },
+  "real_quit_profile_bytes_preserved": true,
+  "real_quit_used_deadline": false,
+  "live_launchd_test_checks": 9,
+  "production_server_pids_preserved": {
+    "journal": 89,
+    "tasks": 90,
+    "repovault": 91,
+    "fail2ban": 93,
+    "cooling": 94
+  },
+  "tls_health": [
+    "journal",
+    "tasks",
+    "repovault"
+  ],
+  "public_http_status": {
+    "journal": 200,
+    "tasks": 200,
+    "repovault": 302
+  },
+  "real_route_stop_start_test": {
+    "journal_route_reconnected": true,
+    "tasks_route_remained_connected": true,
+    "repovault_remained_connected": true
+  },
+  "production_restore_performed": false,
+  "full_shutdown_or_reboot_performed": false,
+  "memory_exhaustion_test_performed": false,
+  "temporary_accessibility_setting_restored": true,
+  "rollback_directory": "/var/root/artemlab-security-backups/upgrade-20261116-071811",
+  "notes": [
+    "Keychain access was approved for the exact updated applications and existing control/token items. No secret values were exported.",
+    "Historical application-content screenshots and migration evidence are excluded from this repository."
+  ]
+}

@@ -1,0 +1,17 @@
+config.json
+*.capture
+*.log
+*.pid
+__pycache__/
+
+native/build/
+
+dist/
+*.pyc
+.DS_Store
+*.key
+*-key.pem
+*.pending
+# Historical workspace screenshots/reports can contain application content.
+evidence/*
+!evidence/upgrade-2026-11-16/
