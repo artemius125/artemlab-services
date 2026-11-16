@@ -4,7 +4,7 @@
 #import "workspace.h"
 #include <sys/stat.h>
 static NSString*TunnelSupport(){return[NSHomeDirectory()stringByAppendingPathComponent:@"Library/Application Support/CloudPub Desk"];}
-static NSTextField*TLabel(NSString*s,CGFloat size){NSTextField*f=[[[NSTextField alloc]initWithFrame:NSZeroRect]autorelease];[f setStringValue:s?:@""];[f setFont:[NSFont systemFontOfSize:size]];[f setEditable:NO];[f setSelectable:YES];[f setBordered:NO];[f setDrawsBackground:NO];return f;}
+static NSTextField*TLabel(NSString*s,CGFloat size){NSTextField*f=[[[NSTextField alloc]initWithFrame:NSZeroRect]autorelease];[f setStringValue:s?:@""];[f setFont:[NSFont systemFontOfSize:size]];[f setEditable:NO];[f setSelectable:NO];[[f cell]setScrollable:NO];[f setBordered:NO];[f setDrawsBackground:NO];return f;}
 @interface TunnelPane(Layout)
 -(NSString*)url;-(void)readAnalytics:(NSDictionary*)job;-(void)analyticsFinished:(NSDictionary*)packet;-(void)historyChanged:(id)sender;-(void)updateRouteActions;-(void)tool:(NSButton*)sender;-(void)accessChanged:(id)sender;-(void)build;-(void)render;-(void)showEditor:(BOOL)creating;-(void)command:(NSString*)action fields:(NSDictionary*)fields token:(NSString*)token;
 @end
@@ -15,8 +15,8 @@ static NSTextField*TLabel(NSString*s,CGFloat size){NSTextField*f=[[[NSTextField 
 -(void)build{
  content=[[NSView alloc]initWithFrame:NSMakeRect(0,0,1120,688)];[content setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
  split=[[[NSSplitView alloc]initWithFrame:[content bounds]]autorelease];[split setVertical:YES];[split setDelegate:self];[split setDividerStyle:NSSplitViewDividerStyleThin];[split setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];[content addSubview:split];
- NSView*left=[[[NSView alloc]initWithFrame:NSMakeRect(0,0,250,688)]autorelease];[split addSubview:left];NSTextField*caption=TLabel(@"Профили соединений",12);[caption setFrame:NSMakeRect(12,652,225,22)];[caption setAutoresizingMask:NSViewMinYMargin|NSViewWidthSizable];[left addSubview:caption];
- NSScrollView*scroll=[[[NSScrollView alloc]initWithFrame:NSMakeRect(0,51,250,592)]autorelease];[scroll setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];[scroll setHasVerticalScroller:YES];[scroll setHasHorizontalScroller:NO];[scroll setAutohidesScrollers:YES];table=[[NSTableView alloc]initWithFrame:[scroll bounds]];[table setHeaderView:nil];[table setRowHeight:42];[table setColumnAutoresizingStyle:NSTableViewUniformColumnAutoresizingStyle];NSTableColumn*c=[[[NSTableColumn alloc]initWithIdentifier:@"name"]autorelease];[c setWidth:235];[c setMinWidth:80];[c setDataCell:[[[ALStatusCell alloc]initTextCell:@""]autorelease]];[table addTableColumn:c];[table setSelectionHighlightStyle:NSTableViewSelectionHighlightStyleSourceList];[table setDataSource:self];[table setDelegate:self];[table setAllowsEmptySelection:NO];[scroll setDocumentView:table];[left addSubview:scroll];
+ NSView*left=[[[NSView alloc]initWithFrame:NSMakeRect(0,0,250,688)]autorelease];[split addSubview:left];
+ NSScrollView*scroll=[[[NSScrollView alloc]initWithFrame:NSMakeRect(0,51,250,625)]autorelease];[scroll setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];[scroll setHasVerticalScroller:YES];[scroll setHasHorizontalScroller:NO];[scroll setAutohidesScrollers:YES];table=[[NSTableView alloc]initWithFrame:[scroll bounds]];[table setHeaderView:nil];[table setRowHeight:42];[table setColumnAutoresizingStyle:NSTableViewUniformColumnAutoresizingStyle];NSTableColumn*c=[[[NSTableColumn alloc]initWithIdentifier:@"name"]autorelease];[c setWidth:235];[c setMinWidth:80];[c setEditable:NO];[c setDataCell:[[[ALStatusCell alloc]initTextCell:@""]autorelease]];[table addTableColumn:c];[table setSelectionHighlightStyle:NSTableViewSelectionHighlightStyleSourceList];[table setDataSource:self];[table setDelegate:self];[table setAllowsEmptySelection:NO];[scroll setDocumentView:table];[left addSubview:scroll];
  listButtons=[[[NSSegmentedControl alloc]initWithFrame:NSMakeRect(10,12,84,27)]autorelease];[listButtons setSegmentCount:2];[listButtons setLabel:@"＋"forSegment:0];[listButtons setLabel:@"−"forSegment:1];[[listButtons cell]setTrackingMode:NSSegmentSwitchTrackingMomentary];[listButtons setTarget:self];[listButtons setAction:@selector(listTool:)];[left addSubview:listButtons];
 
  detail=[[[NSView alloc]initWithFrame:NSMakeRect(251,0,869,688)]autorelease];
@@ -48,32 +48,33 @@ static NSTextField*TLabel(NSString*s,CGFloat size){NSTextField*f=[[[NSTextField 
 -(void)refresh:(id)sender{if(editor||![[content window]isVisible]||[content isHiddenOrHasHiddenAncestor])return;NSString*chosen=selection?:[[self selected]objectForKey:@"id"];[chosen retain];NSArray*p=[NSArray arrayWithContentsOfFile:[TunnelSupport()stringByAppendingPathComponent:@"Profiles.plist"]];[profiles release];profiles=[p isKindOfClass:[NSArray class]]?[p copy]:[NSArray new];[states release];states=[[NSDictionary dictionaryWithContentsOfFile:[TunnelSupport()stringByAppendingPathComponent:@"EngineState.plist"]]copy];reloadingProfiles=YES;[table reloadData];NSInteger row=0;for(NSDictionary*item in profiles){if([[item objectForKey:@"id"]isEqual:chosen])break;row++;}if(row>=(NSInteger)[profiles count])row=0;if([profiles count])[table selectRowIndexes:[NSIndexSet indexSetWithIndex:row]byExtendingSelection:NO];reloadingProfiles=NO;[chosen release];[selection release];selection=nil;[self render];}
 -(void)layoutChanged:(NSNotification*)note{[self layout];}
 -(CGFloat)splitView:(NSSplitView*)s constrainMinCoordinate:(CGFloat)p ofSubviewAt:(NSInteger)i{return 190;}
--(CGFloat)splitView:(NSSplitView*)s constrainMaxCoordinate:(CGFloat)p ofSubviewAt:(NSInteger)i{return[s bounds].size.width-620;}
+-(CGFloat)splitView:(NSSplitView*)s constrainMaxCoordinate:(CGFloat)p ofSubviewAt:(NSInteger)i{return[s bounds].size.width-650;}
 -(void)layout {
- CGFloat w=[detail bounds].size.width,h=[detail bounds].size.height,pw=w-44;
+ [detail setNeedsDisplay:YES];[resources setNeedsDisplay:YES];
+ CGFloat w=[detail bounds].size.width,h=[detail bounds].size.height,pw=w-40;
  CGFloat extra=[[title stringValue]sizeWithAttributes:[NSDictionary dictionaryWithObject:[NSFont systemFontOfSize:22]forKey:NSFontAttributeName]].width>pw?26:0;
  CGFloat top=h-extra;
- [title setFrame:NSMakeRect(22,top-45,pw,29+extra)];
- [state setFrame:NSMakeRect(23,top-70,pw,21)];
- [resources setFrame:NSMakeRect(23,top-96,pw,23)];
- [connect setFrame:NSMakeRect(18,top-135,170,32)];[edit setFrame:NSMakeRect(198,top-135,145,32)];
- [routeHeading setFrame:NSMakeRect(23,top-165,pw,20)];
+ [title setFrame:NSMakeRect(20,top-45,pw,29+extra)];
+ [state setFrame:NSMakeRect(21,top-70,pw,21)];
+ [resources setFrame:NSMakeRect(21,top-96,pw,23)];
+ [connect setFrame:NSMakeRect(16,top-135,170,32)];[edit setFrame:NSMakeRect(196,top-135,145,32)];
+ [routeHeading setFrame:NSMakeRect(21,top-165,pw,20)];
  CGFloat rh=[routeRows count]>1?75:50;
- [routeScroll setFrame:NSMakeRect(22,top-171-rh,pw,rh)];
+ [routeScroll setFrame:NSMakeRect(20,top-171-rh,pw,rh)];
  CGFloat widths[]={pw*.29,pw*.35,pw*.36};int c=0;for(NSTableColumn*column in[routeTable tableColumns])[column setWidth:widths[c++]-2];
  CGFloat routeBottom=top-171-rh;
- [addresses setFrame:NSMakeRect(23,routeBottom-26,pw,21)];
- for(NSView*v in[detail subviews])if([v isKindOfClass:[NSButton class]]){NSInteger tag=[(NSButton*)v tag];if(tag==5)[v setFrame:NSMakeRect(18,routeBottom-62,160,32)];if(tag==6)[v setFrame:NSMakeRect(184,routeBottom-62,180,32)];}
- [target setFrame:NSMakeRect(23,routeBottom-111,pw,42)];
- [divider setFrame:NSMakeRect(22,routeBottom-119,pw,1)];
+ [addresses setFrame:NSMakeRect(21,routeBottom-26,pw,21)];
+ for(NSView*v in[detail subviews])if([v isKindOfClass:[NSButton class]]){NSInteger tag=[(NSButton*)v tag];if(tag==5)[v setFrame:NSMakeRect(16,routeBottom-62,160,32)];if(tag==6)[v setFrame:NSMakeRect(182,routeBottom-62,180,32)];}
+ [target setFrame:NSMakeRect(21,routeBottom-111,pw,42)];
+ [divider setFrame:NSMakeRect(20,routeBottom-119,pw,1)];
  CGFloat historyTop=routeBottom-161;
  [analyticsTabs setFrame:NSMakeRect(18,historyTop,230,32)];
- [historyPeriod setFrame:NSMakeRect(w-227,historyTop,205,30)];
- [trafficSummary setFrame:NSMakeRect(23,historyTop-28,pw,22)];
- NSRect plot=NSMakeRect(22,50,pw,MAX(100,historyTop-82));
- [trafficChart setFrame:plot];[eventScroll setFrame:NSMakeRect(22,50,pw,MAX(100,historyTop-55))];
+ [historyPeriod setFrame:NSMakeRect(w-225,historyTop,205,30)];
+ [trafficSummary setFrame:NSMakeRect(21,historyTop-28,pw,22)];
+ NSRect plot=NSMakeRect(20,50,pw,MAX(100,historyTop-82));
+ [trafficChart setFrame:plot];[eventScroll setFrame:NSMakeRect(20,50,pw,MAX(100,historyTop-55))];
  BOOL events=[analyticsTabs selectedSegment]==1;[trafficChart setHidden:events];[trafficSummary setHidden:events];[eventScroll setHidden:!events];
- [agentStatus setFrame:NSMakeRect(23,27,pw,19)];[feedback setFrame:NSMakeRect(23,5,pw,19)];
+ [agentStatus setFrame:NSMakeRect(21,27,pw,19)];[feedback setFrame:NSMakeRect(21,5,pw,19)];
 }
 static NSString*TunnelBytes(double n){NSArray*u=[NSArray arrayWithObjects:@"Б",@"КБ",@"МБ",@"ГБ",nil];int i=0;while(n>=1024&&i<3){n/=1024;i++;}return[NSString stringWithFormat:@"%.1f %@",n,[u objectAtIndex:i]];}
 -(void)historyChanged:(id)sender{if(sender==historyPeriod)lastAnalytics=0;[self layout];[self render];}
@@ -111,7 +112,7 @@ static NSString*TunnelBytes(double n){NSArray*u=[NSArray arrayWithObjects:@"Б",
  [state setStringValue:!p?@"Нажмите ＋, чтобы подключить локальное приложение":fresh?([s objectForKey:@"status"]?:@"Отключено"):@"Фоновый агент не отвечает"];
  [state setTextColor:fresh&&running?[NSColor colorWithCalibratedRed:.15 green:.43 blue:.25 alpha:1]:[NSColor controlTextColor]];
  NSString*adapter=[p objectForKey:@"adapter"];BOOL automatic=[p objectForKey:@"autoResume"]?[[p objectForKey:@"autoResume"]boolValue]:([adapter isEqual:@"repovault"]||[adapter isEqual:@"personal-apps"]);
- [connect setTitle:[adapter isEqual:@"personal-apps"]?(running?@"Отключить оба":@"Подключить оба"):(running?@"Отключить":@"Подключить")];
+ [connect setTitle:[adapter isEqual:@"personal-apps"]?(running?@"Отключить профиль":@"Подключить профиль"):(running?@"Отключить":@"Подключить")];
  [connect setEnabled:p!=nil&&!working];[edit setEnabled:p!=nil&&!running&&!working];
  [edit setToolTip:running?@"Сначала отключите профиль":nil];
  [listButtons setEnabled:p!=nil&&!adapter&&!running&&!working forSegment:1];
@@ -140,7 +141,14 @@ static NSString*TunnelBytes(double n){NSArray*u=[NSArray arrayWithObjects:@"Б",
 -(NSInteger)numberOfRowsInTableView:(NSTableView*)t{return t==routeTable?[routeRows count]:[profiles count];}
 -(id)tableView:(NSTableView*)t objectValueForTableColumn:(NSTableColumn*)c row:(NSInteger)i{if(t==routeTable)return[[routeRows objectAtIndex:i]objectForKey:[c identifier]];NSDictionary*p=[profiles objectAtIndex:i];NSDictionary*s=[[states objectForKey:@"profiles"]objectForKey:[p objectForKey:@"id"]];NSString*status=[s objectForKey:@"status"]?:@"Отключено";BOOL failed=[status rangeOfString:@"Ошибка"].location!=NSNotFound;BOOL fresh=[[states objectForKey:@"updated"]doubleValue]>[[NSDate date]timeIntervalSince1970]-12;return[NSDictionary dictionaryWithObjectsAndKeys:[p objectForKey:@"name"]?:@"Профиль",@"name",!fresh?@"error":failed?@"error":[status hasPrefix:@"Подключено"]?@"running":[[s objectForKey:@"running"]boolValue]?@"waiting":@"stopped",@"state",status,@"description",nil];}
 -(CGFloat)tableView:(NSTableView*)t heightOfRow:(NSInteger)i{if(t==routeTable)return 25;return ALStatusRowHeight([[profiles objectAtIndex:i]objectForKey:@"name"]?:@"Профиль",[[[t tableColumns]objectAtIndex:0]width]);}
--(void)splitViewDidResizeSubviews:(NSNotification*)n{if(table){[[[table tableColumns]objectAtIndex:0]setWidth:[[[table enclosingScrollView]contentView]bounds].size.width];if([profiles count])[table noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,[profiles count])]];}[self layout];}
+-(CGFloat)sidebarWidth{return[[[split subviews]objectAtIndex:0]frame].size.width;}
+-(void)setSidebarWidth:(CGFloat)width{[split setPosition:MAX(190,MIN(width,[split bounds].size.width-650))ofDividerAtIndex:0];}
+-(void)splitView:(NSSplitView*)s resizeSubviewsWithOldSize:(NSSize)oldSize{
+ if([[s subviews]count]!=2)return;CGFloat width=[s bounds].size.width,height=[s bounds].size.height;
+ NSView*left=[[s subviews]objectAtIndex:0],*right=[[s subviews]objectAtIndex:1];CGFloat sidebar=MAX(190,MIN([left frame].size.width,width-650)),splitDivider=[s dividerThickness];
+ [left setFrame:NSMakeRect(0,0,sidebar,height)];[right setFrame:NSMakeRect(sidebar+splitDivider,0,width-sidebar-splitDivider,height)];
+}
+-(void)splitViewDidResizeSubviews:(NSNotification*)n{if([[split subviews]count]==2)[[NSUserDefaults standardUserDefaults]setDouble:[self sidebarWidth]forKey:@"ArtemLabSidebarWidth"];if(table){[[[table tableColumns]objectAtIndex:0]setWidth:[[[table enclosingScrollView]contentView]bounds].size.width];if([profiles count])[table noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,[profiles count])]];}[self layout];}
 
 
 // The title already wraps. Disable the legacy yellow cell expansion window.

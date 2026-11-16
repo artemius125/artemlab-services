@@ -1,0 +1,16 @@
+{
+  "version": "4.2",
+  "native_sdk": "10.6",
+  "profile_settings_preserved": true,
+  "agent_pid_preserved": true,
+  "worker_pids_preserved": true,
+  "server_pids_preserved": true,
+  "native_ui_review": "all pages and forms passed",
+  "minimum_content_size": [
+    980,
+    660
+  ],
+  "labels_accept_text_focus": false,
+  "toolbar_in_native_window_chrome": true,
+  "independent_publication_model_migration": "proposed, not implemented"
+}

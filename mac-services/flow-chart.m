@@ -33,7 +33,7 @@ static double ChartCeiling(double value) {
 -(void)mouseExited:(NSEvent*)event { hovering=NO;[self setNeedsDisplay:YES]; }
 -(void)drawRect:(NSRect)dirty {
     NSRect bounds=[self bounds],panel=NSInsetRect(bounds,.5,.5),plot=[self plotRect];
-    BOOL cpu=singleSeries&&[caption hasPrefix:@"CPU"];
+    BOOL cpu=singleSeries&&[caption hasPrefix:@"CPU"];BOOL network=!singleSeries&&!bars;
     NSColor *ink=[NSColor colorWithCalibratedWhite:.24 alpha:1],*muted=[NSColor colorWithCalibratedWhite:.44 alpha:1];
     NSColor *primary=singleSeries&&!cpu?[NSColor colorWithCalibratedRed:.45 green:.37 blue:.65 alpha:1]:ChartBlue();
     NSBezierPath *outline=[NSBezierPath bezierPathWithRoundedRect:panel xRadius:5 yRadius:5];
@@ -68,8 +68,8 @@ static double ChartCeiling(double value) {
         NSDictionary *type=ChartType(hovering?12:11,hovering,hovering?primary:muted);NSSize size=[value sizeWithAttributes:type];
         [value drawAtPoint:NSMakePoint(bounds.size.width-size.width-12,bounds.size.height-23)withAttributes:type];
     }else{
-        NSString *incoming=hovering&&selected?[NSString stringWithFormat:@"↓ %@",ChartNumber([[selected objectForKey:@"in"]doubleValue]/scale)]:@"↓ Принято";
-        NSString *outgoing=hovering&&selected?[NSString stringWithFormat:@"↑ %@ %@",ChartNumber([[selected objectForKey:@"out"]doubleValue]/scale),unit]:[NSString stringWithFormat:@"↑ Передано · %@",unit];
+        NSString *incoming=hovering&&selected?[NSString stringWithFormat:@"↓ %@",ChartNumber([[selected objectForKey:@"in"]doubleValue]/scale)]:hovering?@"Нет измерения":@"↓ Принято";
+        NSString *outgoing=hovering&&selected?[NSString stringWithFormat:@"↑ %@ %@",ChartNumber([[selected objectForKey:@"out"]doubleValue]/scale),unit]:hovering?unit:[NSString stringWithFormat:@"↑ Передано · %@",unit];
         NSDictionary *inType=ChartType(11,NO,ChartBlue()),*outType=ChartType(11,NO,ChartGreen());
         NSSize inSize=[incoming sizeWithAttributes:inType],outSize=[outgoing sizeWithAttributes:outType];
         CGFloat x=bounds.size.width-outSize.width-12;
@@ -78,19 +78,43 @@ static double ChartCeiling(double value) {
         if(hovering&&selected){NSString *stamp=[time stringFromDate:[NSDate dateWithTimeIntervalSince1970:[[selected objectForKey:@"t"]doubleValue]]];NSSize size=[stamp sizeWithAttributes:ChartType(10,NO,muted)];[stamp drawAtPoint:NSMakePoint(x-size.width-16,bounds.size.height-23)withAttributes:ChartType(10,NO,muted)];}
     }
 
+    if(network){
+        [[NSColor colorWithCalibratedRed:.971 green:.980 blue:.991 alpha:1]set];NSRectFill(NSMakeRect(plot.origin.x,NSMidY(plot),plot.size.width,plot.size.height/2));
+        [[NSColor colorWithCalibratedRed:.965 green:.986 blue:.976 alpha:1]set];NSRectFill(NSMakeRect(plot.origin.x,plot.origin.y,plot.size.width,plot.size.height/2));
+    }
     NSDictionary *axis=ChartType(10,NO,muted);
     for(int i=0;i<=2;i++){
         CGFloat y=floor(plot.origin.y+plot.size.height*i/2)+.5;
-        [[NSColor colorWithCalibratedWhite:i==0?.82:.90 alpha:1]set];
+        [[NSColor colorWithCalibratedWhite:(network?i==1:i==0)?.82:.90 alpha:1]set];
         NSBezierPath *line=[NSBezierPath bezierPath];[line moveToPoint:NSMakePoint(plot.origin.x,y)];[line lineToPoint:NSMakePoint(NSMaxX(plot),y)];[line setLineWidth:.7];
-        if(i){CGFloat dashes[]={2,3};[line setLineDash:dashes count:2 phase:0];}[line stroke];
-        NSString *label=i?ChartNumber(ceiling*i/2/scale):@"0";NSSize size=[label sizeWithAttributes:axis];
+        if(network?i!=1:i!=0){CGFloat dashes[]={2,3};[line setLineDash:dashes count:2 phase:0];}[line stroke];
+        NSString *label=network?(i==1?@"0":ChartNumber(ceiling/scale)):(i?ChartNumber(ceiling*i/2/scale):@"0");NSSize size=[label sizeWithAttributes:axis];
         [label drawAtPoint:NSMakePoint(plot.origin.x-size.width-8,y-size.height/2)withAttributes:axis];
     }
     [NSGraphicsContext saveGraphicsState];NSRectClip(NSInsetRect(plot,-3,-3));
     if(![points count]){
         NSString *empty=@"За этот период измерений пока нет";NSSize size=[empty sizeWithAttributes:axis];
         [empty drawAtPoint:NSMakePoint(NSMidX(plot)-size.width/2,NSMidY(plot)-size.height/2)withAttributes:axis];
+    }else if(network){
+        CGFloat middle=NSMidY(plot),half=plot.size.height/2-3;
+        for(NSDictionary*point in points){
+            double t=[[point objectForKey:@"t"]doubleValue];
+            CGFloat x=plot.origin.x+(t-first)/MAX(1,last-first)*plot.size.width;
+            double duration=MAX(30,[[point objectForKey:@"gap_seconds"]doubleValue]/1.8);
+            CGFloat width=MAX(2,MIN(9,plot.size.width*duration/MAX(1,last-first)*.72));
+            for(int channel=0;channel<2;channel++){
+                double rate=[[point objectForKey:channel?@"out":@"in"]doubleValue];
+                if(rate<=0)continue;
+                CGFloat height=MAX(1,rate/ceiling*half);
+                NSRect bar=NSMakeRect(x-width/2,channel?middle-height:middle,width,height);
+                NSColor*color=channel?ChartGreen():ChartBlue();
+                NSGradient*fill=[[[NSGradient alloc]initWithStartingColor:[color colorWithAlphaComponent:.55]endingColor:color]autorelease];
+                [fill drawInBezierPath:[NSBezierPath bezierPathWithRoundedRect:bar xRadius:1 yRadius:1]angle:channel?-90:90];
+            }
+        }
+        // The two directions have their own lanes and share the same units/scale.
+        [@"Приём" drawAtPoint:NSMakePoint(plot.origin.x+6,NSMaxY(plot)-15)withAttributes:ChartType(10,NO,ChartBlue())];
+        [@"Передача" drawAtPoint:NSMakePoint(plot.origin.x+6,plot.origin.y+4)withAttributes:ChartType(10,NO,ChartGreen())];
     }else if(bars){
         CGFloat step=plot.size.width/[points count];NSUInteger i=0;
         for(NSDictionary *point in points){CGFloat height=[[point objectForKey:@"value"]doubleValue]/ceiling*plot.size.height;[primary set];[[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(plot.origin.x+i*step+2,plot.origin.y,MAX(2,step-4),height)xRadius:2 yRadius:2]fill];i++;}
@@ -120,7 +144,7 @@ static double ChartCeiling(double value) {
         CGFloat x=plot.origin.x+([[selected objectForKey:@"t"]doubleValue]-first)/MAX(1,last-first)*plot.size.width;
         [[NSColor colorWithCalibratedWhite:.45 alpha:.55]set];NSBezierPath *cross=[NSBezierPath bezierPath];[cross moveToPoint:NSMakePoint(x,plot.origin.y)];[cross lineToPoint:NSMakePoint(x,NSMaxY(plot))];[cross setLineWidth:1];[cross stroke];
         for(int channel=0;channel<(singleSeries?1:2);channel++){
-            CGFloat y=plot.origin.y+[[selected objectForKey:channel?@"out":@"in"]doubleValue]/ceiling*plot.size.height;
+            CGFloat ratio=[[selected objectForKey:channel?@"out":@"in"]doubleValue]/ceiling;CGFloat y=network?NSMidY(plot)+(channel?-1:1)*ratio*(plot.size.height/2-3):plot.origin.y+ratio*plot.size.height;
             NSBezierPath *dot=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-3,y-3,6,6)];[[NSColor whiteColor]set];[dot fill];[(channel?ChartGreen():primary)set];[dot setLineWidth:1.5];[dot stroke];
         }
     }

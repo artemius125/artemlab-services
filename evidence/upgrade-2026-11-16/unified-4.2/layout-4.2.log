@@ -1,0 +1,13 @@
+2026-11-16 14:05:43.219 MacServers[69247:903] LAYOUT_OK overview.png
+2026-11-16 14:05:45.445 MacServers[69247:903] LAYOUT_OK backups.png
+2026-11-16 14:05:51.086 MacServers[69247:903] LAYOUT_OK logs.png
+2026-11-16 14:05:53.289 MacServers[69247:903] LAYOUT_OK compact.png
+2026-11-16 14:05:53.461 MacServers[69247:903] LAYOUT_OK wrapped-sidebar.png
+2026-11-16 14:05:58.912 MacServers[69247:903] RESOURCE_LABEL CPU 0.0%     Память 34.0 МБ     Работает 52:29 frame {{21, 564}, {689, 23}}
+2026-11-16 14:05:59.114 MacServers[69247:903] LAYOUT_OK tunnels.png
+2026-11-16 14:06:04.640 MacServers[69247:903] RESOURCE_LABEL CPU 0.0%     Память 32.5 МБ     Работает 52:33 frame {{21, 564}, {689, 23}}
+2026-11-16 14:06:04.820 MacServers[69247:903] LAYOUT_OK tunnels-group.png
+2026-11-16 14:06:06.823 MacServers[69247:903] RESOURCE_LABEL CPU 0.0%     Память 32.5 МБ     Работает 52:38 frame {{21, 564}, {689, 23}}
+2026-11-16 14:06:06.985 MacServers[69247:903] LAYOUT_OK tunnels-events.png
+2026-11-16 14:06:09.186 MacServers[69247:903] LAYOUT_OK system.png
+2026-11-16 14:06:11.354 MacServers[69247:903] LAYOUT_OK logs-compact.png

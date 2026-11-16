@@ -21,7 +21,7 @@ from pathlib import Path
 import sys,plistlib,struct
 app,agent=map(Path,sys.argv[1:3])
 for path,exe,ident,name in[(app,'MacServers','home.artemlab.ServiceDesk','Сервисы ArtemLab'),(agent,'TunnelAgent','home.artemlab.TunnelAgent','ArtemLab Tunnel Agent')]:
- d={'CFBundleExecutable':exe,'CFBundleIdentifier':ident,'CFBundleName':name,'CFBundleDisplayName':name,'CFBundlePackageType':'APPL','CFBundleShortVersionString':'4.1','CFBundleVersion':'6','LSMinimumSystemVersion':'10.6','NSHighResolutionCapable':False}
+ d={'CFBundleExecutable':exe,'CFBundleIdentifier':ident,'CFBundleName':name,'CFBundleDisplayName':name,'CFBundlePackageType':'APPL','CFBundleShortVersionString':'4.2','CFBundleVersion':'7','LSMinimumSystemVersion':'10.6','NSHighResolutionCapable':False}
  if path==agent:d['LSUIElement']=True
  else:d['CFBundleIconFile']='AppIcon.icns'
  (path/'Contents/Info.plist').write_bytes(plistlib.dumps(d))
