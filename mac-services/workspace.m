@@ -125,7 +125,7 @@ static NSString *WBytes(unsigned long long n) {
   feedback = WText(@"", 11);
   [content addSubview:feedback];
   [self rebuild];
-  [NSTimer scheduledTimerWithTimeInterval:5
+  [NSTimer scheduledTimerWithTimeInterval:30
                                    target:self
                                  selector:@selector(tick:)
                                  userInfo:nil
@@ -414,7 +414,8 @@ static NSString *WBytes(unsigned long long n) {
   }
 }
 - (void)tick:(id)sender {
-  if (![[content window] isVisible] || [content isHiddenOrHasHiddenAncestor] ||
+  if (![[content window] isVisible] || [[content window] isMiniaturized] ||
+      [NSApp isHidden] || [content isHiddenOrHasHiddenAncestor] ||
       settings || busy || mutation)
     return;
   if ([tabs selectedSegment] != 1)

@@ -2,6 +2,7 @@
 """Maintenance-only API. No record or source-code browsing endpoints."""
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
+import fcntl
 import sys,os,plistlib,json,time,socket,ssl,http.client,subprocess,concurrent.futures,re,contextlib,io,sqlite3
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import desk_data as data
@@ -9,6 +10,14 @@ import backup
 ROOT=data.ROOT
 NAMES={'home.artemlab.tunnel-agent':'Туннели — системная служба','home.artemlab.resource-sampler':'История ресурсов','home.artemlab.voice-journal':'Бортовой журнал','home.artemlab.task-tracker':'Task Tracker','home.artemlab.repovault':'RepoVault','home.artemlab.cooling':'Охлаждение Mac mini','home.artemlab.fail2ban':'Защита SSH','home.artemlab.personal-apps-backup':'Резервное копирование'}
 def read_state(sample=False):
+    # Manual refresh and the periodic sampler must not overwrite each other's
+    # events/snapshot with overlapping observations.
+    fd=os.open(ROOT/'Tools/Service-state.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'w')as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        return _read_state(sample)
+
+def _read_state(sample):
     r=subprocess.run(['/usr/bin/sudo','-n','/usr/local/libexec/artemlab-services','status'],capture_output=True,timeout=15)
     if r.returncode:raise ValueError('Не удалось обновить состояние служб.')
     rows=plistlib.loads(r.stdout)['services']
@@ -57,7 +66,9 @@ def read_state(sample=False):
         resource={'agent':metrics.get(agent_pid,{}),'profiles':{key:metrics[pid]for key,pid in worker_map.items()if pid in metrics},'updated':time.time()}
         backup.atomic_plist(data.SUPPORT/'TunnelResources.plist',resource)
     except (OSError,ValueError,KeyError,subprocess.TimeoutExpired):pass
-    return {'services':rows}
+    result={'ok':True,'services':rows,'updated':time.time()}
+    backup.atomic_plist(ROOT/'Tools/Service-state.plist',result)
+    return result
 def request_period(params):
     hours=params.get('hours',24)
     if hours not in(1,24,168,720):raise ValueError('Неверный период.')

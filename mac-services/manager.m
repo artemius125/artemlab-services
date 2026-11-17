@@ -86,6 +86,8 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   Workspace *workspace;
   NSOperationQueue *operations;
   BOOL refreshing, changing, reloadingTable;
+  NSTimeInterval statusUpdated;
+  BOOL statusForced, pendingStatusRefresh;
   NSTextField *status;
   NSWindow *editor;
   NSTextField *editName, *editProgram, *editDirectory, *editPort;
@@ -450,38 +452,50 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
                                                    : nil;
 }
 - (void)refresh:(id)sender {
-  if (refreshing || changing)
+  BOOL periodic = [sender isKindOfClass:[NSTimer class]];
+  if (periodic && (![window isVisible] || [window isMiniaturized] || [NSApp isHidden]))
     return;
+  if (refreshing || changing) {
+    if (!periodic) pendingStatusRefresh = YES;
+    return;
+  }
+  statusForced = !periodic;
+  pendingStatusRefresh = NO;
   refreshing = YES;
   NSInvocationOperation *op =
       [[[NSInvocationOperation alloc] initWithTarget:self
                                             selector:@selector(readStatus:)
-                                              object:nil] autorelease];
+                                              object:[NSNumber numberWithBool:!periodic]] autorelease];
   [operations addOperation:op];
 }
 - (void)readStatus:(id)sender {
   NSAutoreleasePool *p = [NSAutoreleasePool new];
   NSDictionary *result = nil;
   @try {
-    NSTask *t = [[[NSTask alloc] init] autorelease];
-    NSPipe *out = [NSPipe pipe];
-    [t setLaunchPath:@"/opt/local/bin/python3.12"];
-    [t setArguments:[NSArray
-                        arrayWithObjects:@"-I", @"-B",
-                                         [Root stringByAppendingPathComponent:
-                                                   @"Tools/maintenance.py"],
-                                         @"status", @"", nil]];
-    [t setStandardOutput:out];
-    [t setStandardError:[NSFileHandle fileHandleWithNullDevice]];
-    [t launch];
-    NSData *d = [[out fileHandleForReading] readDataToEndOfFile];
-    NSPropertyListFormat f;
-    NSString *err = nil;
-    result = [NSPropertyListSerialization
-        propertyListFromData:d
-            mutabilityOption:NSPropertyListImmutable
-                      format:&f
-            errorDescription:&err];
+    if (![sender boolValue]) {
+      result = [NSDictionary dictionaryWithContentsOfFile:
+          [Root stringByAppendingPathComponent:@"Tools/Service-state.plist"]];
+    } else {
+      NSTask *t = [[[NSTask alloc] init] autorelease];
+      NSPipe *out = [NSPipe pipe];
+      [t setLaunchPath:@"/opt/local/bin/python3.12"];
+      [t setArguments:[NSArray
+                          arrayWithObjects:@"-I", @"-B",
+                                           [Root stringByAppendingPathComponent:
+                                                     @"Tools/maintenance.py"],
+                                           @"status", @"", nil]];
+      [t setStandardOutput:out];
+      [t setStandardError:[NSFileHandle fileHandleWithNullDevice]];
+      [t launch];
+      NSData *d = [[out fileHandleForReading] readDataToEndOfFile];
+      NSPropertyListFormat f;
+      NSString *err = nil;
+      result = [NSPropertyListSerialization
+          propertyListFromData:d
+              mutabilityOption:NSPropertyListImmutable
+                        format:&f
+              errorDescription:&err];
+    }
   } @catch (NSException *e) {
   }
   [self performSelectorOnMainThread:@selector(statusFinished:)
@@ -491,10 +505,20 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
 }
 - (void)statusFinished:(NSDictionary *)result {
   refreshing = NO;
-  if (![[result objectForKey:@"ok"] boolValue]) {
+  if (pendingStatusRefresh && !changing) {
+    pendingStatusRefresh = NO;
+    [self performSelector:@selector(refresh:) withObject:nil afterDelay:0];
+  }
+  NSTimeInterval updated = [[result objectForKey:@"updated"] doubleValue];
+  if (![[result objectForKey:@"ok"] boolValue] ||
+      [[NSDate date] timeIntervalSince1970] - updated > 90) {
     [status setStringValue:@"Нет свежих данных"];
     return;
   }
+  [status setStringValue:@"Обновление: 30 с"];
+  if (updated == statusUpdated && !pendingServiceSelection)
+    return;
+  statusUpdated = updated;
   NSString *selected = [(pendingServiceSelection
                              ?: [[self selected] objectForKey:@"label"]) copy];
   [selected autorelease];
@@ -550,9 +574,11 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
                  afterDelay:.2];
     }
   }
-  [status setStringValue:@"Обновлено"];
-  if ([mainMode selectedSegment] == 0)
+  [status setStringValue:@"Обновление: 30 с"];
+  if ([mainMode selectedSegment] == 0) {
     [workspace selectService];
+    if (statusForced) [workspace reload:nil];
+  }
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)t {
   return [services count];

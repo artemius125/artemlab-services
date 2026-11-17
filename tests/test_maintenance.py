@@ -115,3 +115,28 @@ class Maintenance(unittest.TestCase):
    calls.append(args);return type('R',(),{'returncode':0,'stdout':'"LastExitStatus" = 0;'})()
   with patch.object(control,'configure_installation'),patch.object(control,'USER','testuser'),patch.object(control,'HOME',self.root),patch.object(os,'geteuid',return_value=0),patch.object(control,'read_jobs',return_value={label:(path,job)}),patch.object(control,'launch',side_effect=launch),patch.object(control.subprocess,'run',return_value=result),patch.object(sys,'argv',['control','restore','journal','20261117T100000-000001Z']),contextlib.redirect_stdout(io.StringIO()):control.main()
   self.assertEqual(calls,[('list',label),('unload',str(path))])
+
+ def test_sampler_publishes_complete_snapshot_and_failed_refresh_preserves_it(self):
+  (self.root/'Tools').mkdir();rows=[dict(label=self.meta['label'],pid=101,loaded=True,enabled=True,cpu='1',rss_kib=20)]
+  reply=type('R',(),{'returncode':0,'stdout':plistlib.dumps({'services':rows})})()
+  with patch.object(m.subprocess,'run',return_value=reply):state=m.read_state(sample=True)
+  path=self.root/'Tools/Service-state.plist';before=path.read_bytes()
+  self.assertEqual(plistlib.loads(before),state);self.assertTrue(state['ok']);self.assertGreater(state['updated'],time.time()-5)
+  self.assertEqual(path.stat().st_mode&0o777,0o600)
+  with patch.object(m.subprocess,'run',return_value=type('R',(),{'returncode':1})()),self.assertRaises(ValueError):m.read_state()
+  self.assertEqual(path.read_bytes(),before)
+
+ def test_status_batches_process_queries_and_preserves_loaded_vs_stopped(self):
+  from types import SimpleNamespace
+  labels=['home.artemlab.a','home.artemlab.b','home.artemlab.c','home.artemlab.d']
+  jobs={x:(self.root/(x+'.plist'),{'RunAtLoad':True})for x in labels}
+  listing='PID Status Label\n101 0 '+labels[0]+'\n- 7 '+labels[1]+'\n102 0 '+labels[3]+'\n'
+  output=io.BytesIO()
+  with patch.object(control,'launch',return_value=SimpleNamespace(returncode=0,stdout=listing))as launch,patch.object(control,'call',return_value=SimpleNamespace(returncode=0,stdout='101 2048 1.2 00:40\n'))as ps,patch.object(control,'boot_policies',return_value={}),patch.object(control.sys,'stdout',SimpleNamespace(buffer=output)):
+   control.status(jobs)
+  launch.assert_called_once_with('list');ps.assert_called_once_with('/bin/ps','-p','101,102','-o','pid=,rss=,%cpu=,etime=')
+  rows=plistlib.loads(output.getvalue())['services']
+  self.assertEqual(rows[0]['rss_kib'],2048);self.assertEqual(rows[0]['pid'],101)
+  self.assertTrue(rows[1]['loaded']);self.assertEqual(rows[1]['pid'],0);self.assertEqual(rows[1]['last_exit'],'7')
+  self.assertFalse(rows[2]['loaded']);self.assertEqual(rows[2]['last_exit'],'')
+  self.assertEqual(rows[3]['pid'],102);self.assertEqual(rows[3]['rss_kib'],0)

@@ -252,8 +252,8 @@ static NSTextField *TLabel(NSString *s, CGFloat size) {
   [self refresh:nil];
 }
 - (void)refresh:(id)sender {
-  if (editor || ![[content window] isVisible] ||
-      [content isHiddenOrHasHiddenAncestor])
+  if (editor || ![[content window] isVisible] || [[content window] isMiniaturized] ||
+      [NSApp isHidden] || [content isHiddenOrHasHiddenAncestor])
     return;
   NSString *chosen =
       selection ?: [[self selected] objectForKey:@"publicationID"];

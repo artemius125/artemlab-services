@@ -62,6 +62,50 @@ static OSStatus Access(SecAccessRef *access) {
   return status;
 }
 
+// On 10.6, applying a newly created SecAccess to an existing item appends
+// rules. Edit the item's own ACL handles so obsolete signatures are removed.
+static BOOL DecryptACL(SecACLRef acl) {
+  CSSM_ACL_AUTHORIZATION_TAG tags[32];
+  uint32 count = 32;
+  if (SecACLGetAuthorizations(acl, tags, &count)) return NO;
+  for (uint32 i = 0; i < count; i++)
+    if (tags[i] == CSSM_ACL_AUTHORIZATION_DECRYPT) return YES;
+  return NO;
+}
+static OSStatus ReplaceReadAccess(SecKeychainItemRef item, SecAccessRef desired) {
+  SecAccessRef current = NULL;
+  CFArrayRef oldRules = NULL, newRules = NULL, apps = NULL;
+  CFStringRef description = NULL;
+  CSSM_ACL_KEYCHAIN_PROMPT_SELECTOR prompt;
+  OSStatus status = SecKeychainItemCopyAccess(item, &current);
+  if (!status) status = SecAccessCopyACLList(current, &oldRules);
+  if (!status) status = SecAccessCopyACLList(desired, &newRules);
+  BOOL found = NO, replaced = NO;
+  if (!status) for (id entry in (NSArray *)newRules) {
+    if (!DecryptACL((SecACLRef)entry)) continue;
+    status = SecACLCopySimpleContents((SecACLRef)entry, &apps, &description, &prompt);
+    found = status == errSecSuccess;
+    break;
+  }
+  if (!status && !found) status = errSecAuthFailed;
+  if (!status) for (id entry in (NSArray *)oldRules) {
+    SecACLRef acl = (SecACLRef)entry;
+    if (!DecryptACL(acl)) continue;
+    status = replaced ? SecACLRemove(acl)
+                      : SecACLSetSimpleContents(acl, apps, description, &prompt);
+    if (status) break;
+    replaced = YES;
+  }
+  if (!status && !replaced) status = errSecAuthFailed;
+  if (!status) status = SecKeychainItemSetAccess(item, current);
+  if (apps) CFRelease(apps);
+  if (description) CFRelease(description);
+  if (newRules) CFRelease(newRules);
+  if (oldRules) CFRelease(oldRules);
+  if (current) CFRelease(current);
+  return status;
+}
+
 OSStatus ALSystemKeychainWrite(const char *service, NSString *account,
                                NSData *data) {
   SecKeychainRef keychain = NULL;
@@ -78,7 +122,7 @@ OSStatus ALSystemKeychainWrite(const char *service, NSString *account,
         (UInt32)[account lengthOfBytesUsingEncoding:NSUTF8StringEncoding],
         [account UTF8String], NULL, NULL, &item);
     if (found == errSecSuccess) {
-      status = SecKeychainItemSetAccess(item, access);
+      status = ReplaceReadAccess(item, access);
       if (!status)
         status = SecKeychainItemModifyAttributesAndData(
             item, NULL, (UInt32)[data length], [data bytes]);

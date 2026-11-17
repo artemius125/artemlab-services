@@ -3,7 +3,7 @@
 Only the exact read-only 'status' invocation is authorized without a password.
 Mutation is invoked through macOS administrator authorization by the UI.
 """
-import os,sys,re,stat,plistlib,subprocess,urllib.request,pwd,uuid,shutil,time,tempfile
+import os,sys,re,stat,plistlib,subprocess,pwd,uuid,shutil,time,tempfile
 from contextlib import contextmanager
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -53,16 +53,28 @@ def remember_keepalive(label,value):
     os.chown(pending,0,0);os.chmod(pending,0o600);os.replace(pending,BOOT_POLICY)
 def status(jobs):
     results=[]
-    overrides={}
-    try:overrides=plistlib.loads(Path('/var/db/launchd.db/com.apple.launchd/overrides.plist').read_bytes())
-    except (OSError,ValueError):pass
+    listing=launch('list')
+    if listing.returncode:raise ValueError('Unable to read launchd state')
+    loaded={}
+    for line in listing.stdout.splitlines():
+        fields=line.split(None,2)
+        if len(fields)!=3 or fields[2]not in jobs:continue
+        pid,code,label=fields
+        if pid!='-'and not pid.isdigit():continue
+        loaded[label]=(int(pid)if pid!='-'else 0,code)
+    pids=sorted({pid for pid,_ in loaded.values()if pid})
+    metrics={}
+    if pids:
+        result=call('/bin/ps','-p',','.join(map(str,pids)),'-o','pid=,rss=,%cpu=,etime=')
+        for line in result.stdout.splitlines():
+            fields=line.split()
+            if len(fields)==4 and fields[0].isdigit()and fields[1].isdigit():
+                metrics[int(fields[0])]=dict(rss_kib=int(fields[1]),cpu=fields[2],uptime=fields[3])
+    policies=boot_policies()
     for label,(p,d) in jobs.items():
-        r=launch('list',label);m=re.search(r'"PID"\s*=\s*(\d+)',r.stdout)
-        pid=int(m[1])if m else 0
-        row={'label':label,'loaded':r.returncode==0,'pid':pid,'scheduled':'StartCalendarInterval'in d or'StartInterval'in d,'enabled':bool(d.get('RunAtLoad')or d.get('KeepAlive')or d.get('StartCalendarInterval')or d.get('StartInterval')),'rss_kib':0,'cpu':'0','uptime':'','keepalive_policy':bool(boot_policies().get(label,d.get('KeepAlive',False))),'last_exit':re.search(r'"LastExitStatus"\s*=\s*(-?\d+)',r.stdout).group(1)if re.search(r'"LastExitStatus"\s*=\s*(-?\d+)',r.stdout)else'','removable':label not in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup','home.artemlab.tunnel-agent','home.artemlab.resource-sampler')}
-        if pid:
-            fields=call('/bin/ps','-p',str(pid),'-o','rss=,%cpu=,etime=').stdout.split()
-            if len(fields)==3:row.update(rss_kib=int(fields[0]),cpu=fields[1],uptime=fields[2])
+        pid,exit_status=loaded.get(label,(0,''))
+        row={'label':label,'loaded':label in loaded,'pid':pid,'scheduled':'StartCalendarInterval'in d or'StartInterval'in d,'enabled':bool(d.get('RunAtLoad')or d.get('KeepAlive')or d.get('StartCalendarInterval')or d.get('StartInterval')),'rss_kib':0,'cpu':'0','uptime':'','keepalive_policy':bool(policies.get(label,d.get('KeepAlive',False))),'last_exit':exit_status,'removable':label not in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup','home.artemlab.tunnel-agent','home.artemlab.resource-sampler')}
+        row.update(metrics.get(pid,{}))
         if label.startswith('home.artemlab.user.'):
             row.update(custom=True,display_name=d.get('Comment',label),directory=str(HOME/'Servers/Custom'/label[len('home.artemlab.user.'):]),working_dir=d.get('WorkingDirectory',''),local_port=int(d.get('EnvironmentVariables',{}).get('ARTEMLAB_SERVICE_PORT',0)))
         results.append(row)

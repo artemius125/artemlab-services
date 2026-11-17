@@ -248,6 +248,8 @@ int main(int argc, char **argv) {
     if (!request || !user)
       reply = Reply(NO, @"Установка не настроена.");
     else if ([[request objectForKey:@"action"] isEqual:@"seed"]) {
+      // Cleaning historical ACL entries may require several OS confirmations.
+      alarm(600);
       reply = Seed(request);
     }
     else

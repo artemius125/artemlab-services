@@ -27,7 +27,7 @@ app,agent=map(Path,sys.argv[1:3])
 for path,exe,ident,name in[(app,'MacServers','home.artemlab.ServiceDesk','Сервисы ArtemLab'),(agent,'TunnelAgent','home.artemlab.TunnelAgent','ArtemLab Tunnel Agent')]:
  d={'CFBundleExecutable':exe,'CFBundleIdentifier':ident,'CFBundleName':name,'CFBundleDisplayName':name,'CFBundlePackageType':'APPL','CFBundleShortVersionString':'5.2','CFBundleVersion':'12','LSMinimumSystemVersion':'10.6','NSHighResolutionCapable':False}
  if path==agent:d['LSUIElement']=True
- else:d['CFBundleIconFile']='AppIcon.icns'
+ else:d.update(CFBundleIconFile='AppIcon.icns',CFBundleShortVersionString='5.2.1',CFBundleVersion='13')
  (path/'Contents/Info.plist').write_bytes(plistlib.dumps(d))
 png=Path(sys.argv[3]).read_bytes();(app/'Contents/Resources/AppIcon.icns').write_bytes(b'icns'+struct.pack('>I',16+len(png))+b'ic09'+struct.pack('>I',8+len(png))+png)
 PY
