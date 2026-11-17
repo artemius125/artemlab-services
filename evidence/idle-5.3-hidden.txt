@@ -1,0 +1,37 @@
+EXECS_BY_PARENT
+
+    65260  xssendevent                                                       1
+    65262  xssendevent                                                       1
+    65264  xssendevent                                                       1
+    65277  xssendevent                                                       1
+    65289  xssendevent                                                       1
+    65301  xssendevent                                                       1
+    65313  xssendevent                                                       1
+    65323  xssendevent                                                       1
+    65335  xssendevent                                                       1
+     1737  nmblookup                                                         2
+     1737  smbclient                                                         2
+        1  launchdadd                                                        3
+       62  ipfw                                                              3
+       62  nfsd                                                              3
+       62  smbstatus                                                         3
+       62  sso_util                                                          3
+        1  taskgated                                                         5
+       62  ftpcount                                                          6
+       62  slapconfig                                                        6
+    65132  artemlab-servic                                                   6
+    65132  sh                                                                6
+    65132  sudo                                                              6
+        1  launchproxy                                                       8
+        1  perl                                                              9
+        1  perl5.10.0                                                        9
+       62  launchctl                                                        15
+RENAMES
+
+       62  servermgrd                                                        3
+    64790  TunnelAgent                                                       6
+    64796  Python                                                            6
+    64798  Python                                                            7
+    65132  Python                                                           12
+       96  artemlab-coolin                                                  18
+

@@ -1,0 +1,28 @@
+EXECS_BY_PARENT
+
+        1  launchdadd                                                        1
+       62  ipfw                                                              1
+       62  nfsd                                                              1
+       62  smbstatus                                                         1
+       62  sso_util                                                          1
+    65201  xssendevent                                                       1
+    65213  xssendevent                                                       1
+        1  launchproxy                                                       2
+        1  perl                                                              2
+        1  perl5.10.0                                                        2
+        1  taskgated                                                         2
+       62  ftpcount                                                          2
+       62  slapconfig                                                        2
+    65132  artemlab-servic                                                   2
+    65132  sh                                                                2
+    65132  sudo                                                              2
+       62  launchctl                                                         5
+RENAMES
+
+       62  servermgrd                                                        1
+    64790  TunnelAgent                                                       2
+    64796  Python                                                            2
+    64798  Python                                                            2
+    65132  Python                                                            4
+       96  artemlab-coolin                                                   6
+
