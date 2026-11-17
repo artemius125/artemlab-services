@@ -32,3 +32,16 @@ class TrafficTests(unittest.IsolatedAsyncioTestCase):
    self.assertEqual(p.stat().st_mode&0o777,0o600);self.assertEqual(plistlib.loads(p.read_bytes())['routes'],{})
    self.assertNotIn(CFG['token'],p.read_text())
    with self.assertRaises(ValueError):stats.save('../../escape',{},1.0)
+
+ def test_unchanged_snapshot_is_not_rewritten_but_heartbeat_and_changes_are(self):
+  with tempfile.TemporaryDirectory()as tmp,patch.dict(os.environ,{'HOME':tmp}):
+   rows={'default':{'local_port':8787,'connections':0,'bytes_in':0,'bytes_out':0,'active':0}}
+   with patch.object(stats.time,'time',return_value=100.):stats.save(CFG['agent_id'],rows,1.)
+   p=Path(tmp)/'Library/Application Support/CloudPub Desk/Statistics'/(CFG['agent_id']+'.plist');first=p.read_bytes()
+   with patch.object(stats.time,'time',return_value=102.),patch.object(stats.tempfile,'mkstemp',side_effect=AssertionError('idle rewrite')):stats.save(CFG['agent_id'],rows,1.)
+   self.assertEqual(p.read_bytes(),first)
+   with patch.object(stats.time,'time',return_value=131.):stats.save(CFG['agent_id'],rows,1.)
+   self.assertEqual(plistlib.loads(p.read_bytes())['updated'],131.)
+   rows['default']['bytes_in']=12
+   with patch.object(stats.time,'time',return_value=132.):stats.save(CFG['agent_id'],rows,1.)
+   self.assertEqual(plistlib.loads(p.read_bytes())['routes']['default']['bytes_in'],12)

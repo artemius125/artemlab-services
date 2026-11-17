@@ -72,6 +72,20 @@ static BOOL KeyAbsent(const char *service, NSString *account) {
   CFRelease(keychain);
   return status == errSecItemNotFound;
 }
+// Updating signatures must never overwrite newer System.keychain tokens with
+// the original login.keychain migration values. This operation changes ACLs only.
+static NSDictionary *RefreshTrust(NSDictionary *request) {
+  NSArray *accounts = [request objectForKey:@"accounts"];
+  if (![accounts isKindOfClass:[NSArray class]] || [accounts count] > 32)
+    return Reply(NO, @"Неверный список аккаунтов.");
+  for (id account in accounts) if (!UUIDString(account)) return Reply(NO, @"Неверный аккаунт.");
+  for (NSString *account in accounts)
+    if (ALSystemKeychainRefreshAccess(TokenService, account))
+      return Reply(NO, @"Не удалось обновить доступ к токену. Повторите обновление доступа.");
+  return ALSystemKeychainRefreshAccess(KeyService, @"control-key")
+      ? Reply(NO, @"Не удалось обновить доступ к ключу управления.")
+      : Reply(YES, @"Доступ обновлён. Значения ключей и токенов сохранены.");
+}
 static NSDictionary *Seed(NSDictionary *request) {
   NSData *key = [request objectForKey:@"controlKey"];
   NSDictionary *tokens = [request objectForKey:@"tokens"];
@@ -252,6 +266,8 @@ int main(int argc, char **argv) {
       alarm(600);
       reply = Seed(request);
     }
+    else if ([[request objectForKey:@"action"] isEqual:@"refresh-trust"])
+      reply = RefreshTrust(request);
     else
       reply = ChangeAccount(request, user);
   }

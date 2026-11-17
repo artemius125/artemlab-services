@@ -92,9 +92,8 @@ class Maintenance(unittest.TestCase):
   (support/'EngineState.plist').write_bytes(plistlib.dumps({'agent_pid':77}))
   for name,pid in [('real',123),('unrelated',456)]:
    (support/'Statistics'/(name+'.plist')).write_bytes(plistlib.dumps({'worker_pid':pid,'updated':time.time()-100}))
-  status=type('R',(),{'returncode':0,'stdout':plistlib.dumps({'services':[]})})()
-  ps=type('R',(),{'returncode':0,'stdout':'77 1 111 0.1 00:20 /app/TunnelAgent\n123 77 2048 3.0 00:30 Python /app/gui_worker.py\n456 99 9999 90 00:30 Python /app/gui_worker.py\n'})()
-  with patch.object(m.subprocess,'run',side_effect=lambda args,**kw:ps if args[0]=='/bin/ps'else status):m.read_state()
+  status=type('R',(),{'returncode':0,'stdout':plistlib.dumps({'services':[],'tunnel_processes':{'77':{'pid':77,'ppid':1,'rss_kib':111},'123':{'pid':123,'ppid':77,'rss_kib':2048},'456':{'pid':456,'ppid':99,'rss_kib':9999}}})})()
+  with patch.object(m.subprocess,'run',return_value=status):m.read_state()
   resource=plistlib.loads((support/'TunnelResources.plist').read_bytes())
   self.assertEqual(resource['profiles']['real']['rss_kib'],2048)
   self.assertNotIn('unrelated',resource['profiles'])
@@ -126,17 +125,19 @@ class Maintenance(unittest.TestCase):
   with patch.object(m.subprocess,'run',return_value=type('R',(),{'returncode':1})()),self.assertRaises(ValueError):m.read_state()
   self.assertEqual(path.read_bytes(),before)
 
- def test_status_batches_process_queries_and_preserves_loaded_vs_stopped(self):
-  from types import SimpleNamespace
-  labels=['home.artemlab.a','home.artemlab.b','home.artemlab.c','home.artemlab.d']
-  jobs={x:(self.root/(x+'.plist'),{'RunAtLoad':True})for x in labels}
-  listing='PID Status Label\n101 0 '+labels[0]+'\n- 7 '+labels[1]+'\n102 0 '+labels[3]+'\n'
-  output=io.BytesIO()
-  with patch.object(control,'launch',return_value=SimpleNamespace(returncode=0,stdout=listing))as launch,patch.object(control,'call',return_value=SimpleNamespace(returncode=0,stdout='101 2048 1.2 00:40\n'))as ps,patch.object(control,'boot_policies',return_value={}),patch.object(control.sys,'stdout',SimpleNamespace(buffer=output)):
-   control.status(jobs)
-  launch.assert_called_once_with('list');ps.assert_called_once_with('/bin/ps','-p','101,102','-o','pid=,rss=,%cpu=,etime=')
-  rows=plistlib.loads(output.getvalue())['services']
-  self.assertEqual(rows[0]['rss_kib'],2048);self.assertEqual(rows[0]['pid'],101)
-  self.assertTrue(rows[1]['loaded']);self.assertEqual(rows[1]['pid'],0);self.assertEqual(rows[1]['last_exit'],'7')
-  self.assertFalse(rows[2]['loaded']);self.assertEqual(rows[2]['last_exit'],'')
-  self.assertEqual(rows[3]['pid'],102);self.assertEqual(rows[3]['rss_kib'],0)
+
+ def test_cpu_delta_uses_elapsed_cpu_time_and_rejects_reused_pid(self):
+  previous={'pid':12,'started':100.,'cpu_ns':1_000_000_000}
+  row={'pid':12,'started':100.,'cpu_ns':1_600_000_000,'cpu':'0'}
+  m.apply_cpu_delta(row,previous,30);self.assertEqual(row['cpu'],'2.0')
+  row.update(started=200.,cpu='0');m.apply_cpu_delta(row,previous,30);self.assertEqual(row['cpu'],'0')
+
+ def test_manual_refresh_does_not_shorten_cpu_measurement_window(self):
+  with patch.dict(m._CPU_BASELINES,{},clear=True):
+   first={'job':{'pid':1,'started':1,'cpu_ns':1_000_000_000,'cpu':'0'}}
+   m.measured_cpu(first,{},100,True,'test')
+   manual={'job':dict(first['job'],cpu_ns=1_100_000_000)}
+   m.measured_cpu(manual,first,100.1,False,'test')
+   self.assertEqual(manual['job']['cpu'],'0')
+   last={'job':dict(first['job'],cpu_ns=1_600_000_000)}
+   m.measured_cpu(last,manual,130,True,'test');self.assertEqual(last['job']['cpu'],'2.0')

@@ -18,7 +18,7 @@ import traffic_stats
 from websockets.exceptions import ConnectionClosed
 
 
-async def collect_statistics(report, interval=2):
+async def collect_statistics(report, interval=30, changed=None):
     failed = False
     while True:
         try:
@@ -31,7 +31,15 @@ async def collect_statistics(report, interval=2):
             if failed:
                 print('STATISTICS_RESUMED', flush=True)
             failed = False
-        await asyncio.sleep(interval)
+        if changed is None:
+            await asyncio.sleep(interval)
+        else:
+            try:await asyncio.wait_for(changed.wait(),interval)
+            except asyncio.TimeoutError:pass
+            else:
+                # Coalesce a burst of traffic into one snapshot, not one write per packet.
+                await asyncio.sleep(min(1,interval))
+                changed.clear()
 
 
 async def run(payload, control=None):
@@ -78,6 +86,7 @@ async def run(payload, control=None):
                     bridge.public_host = core.string(msg, 4)
         connector_type = RepoConnector
     current=None
+    changed=asyncio.Event()
     completed={}
     since=time.time()
     def report(final=False):
@@ -96,6 +105,8 @@ async def run(payload, control=None):
         while True:
             connector=connector_type(payload['config'],port,payload.get('public',False))
             current=connector
+            for child in traffic_stats.routes(connector).values():child.metrics_event=changed
+            changed.set()
             if payload.get('persistent',False)and isinstance(connector,core.Connector):connector.persistent=True
             try:
                 await connector.session(payload.get('probe',False))
@@ -111,6 +122,7 @@ async def run(payload, control=None):
                     for name in traffic_stats.FIELDS:previous[name]=previous.get(name,0)+value[name]
                     previous.update(active=0,connected=False,local_port=value['local_port'])
                 current=None
+                changed.set()
                 print('RECONNECTING',flush=True)
                 await asyncio.sleep(delay)
                 delay=min(delay*2,30)
@@ -146,8 +158,8 @@ async def run(payload, control=None):
                 continue
             task.cancel();return
 
-    stats_task=asyncio.create_task(collect_statistics(report))
-    watcher = asyncio.create_task(monitor())
+    stats_task=asyncio.create_task(collect_statistics(report,changed=changed))
+    watcher = asyncio.create_task(monitor()) if control is None else None
     control_task = asyncio.create_task(commands()) if control is not None else None
     try:
         if seconds:
@@ -163,10 +175,10 @@ async def run(payload, control=None):
         try:report(final=True)
         except (OSError,ValueError,KeyError,AttributeError,sqlite3.Error):pass
         await asyncio.gather(stats_task,return_exceptions=True)
-        watcher.cancel()
+        if watcher is not None:watcher.cancel()
         if control_task is not None:
             control_task.cancel()
-        await asyncio.gather(*([watcher] + ([control_task] if control_task else [])), return_exceptions=True)
+        await asyncio.gather(*(([watcher] if watcher is not None else []) + ([control_task] if control_task else [])), return_exceptions=True)
         if bridge is not None:
             await bridge.close()
         loop.remove_signal_handler(signal.SIGTERM)

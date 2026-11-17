@@ -8,7 +8,26 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import desk_data as data
 import backup
 ROOT=data.ROOT
+_CPU_BASELINES={}
 NAMES={'home.artemlab.tunnel-agent':'Туннели — системная служба','home.artemlab.resource-sampler':'История ресурсов','home.artemlab.voice-journal':'Бортовой журнал','home.artemlab.task-tracker':'Task Tracker','home.artemlab.repovault':'RepoVault','home.artemlab.cooling':'Охлаждение Mac mini','home.artemlab.fail2ban':'Защита SSH','home.artemlab.personal-apps-backup':'Резервное копирование'}
+def apply_cpu_delta(row,previous,seconds):
+    if ('cpu_ns'in row and row.get('pid',0)>0 and row.get('pid')==previous.get('pid')
+            and row.get('started')==previous.get('started') and 'cpu_ns'in previous and seconds>0):
+        row['cpu']=str(round(max(0,row['cpu_ns']-previous['cpu_ns'])/1e9/seconds*100,2))
+
+def measured_cpu(rows,previous,now,sample,key):
+    # UI refreshes must not turn a 30-second rate into a noisy 50-ms rate.
+    baseline=_CPU_BASELINES.get(key)
+    for identity,row in rows.items():
+        if 'pid'not in row:continue
+        if sample and baseline:
+            apply_cpu_delta(row,baseline[1].get(identity,{}),now-baseline[0])
+        elif not sample:
+            old=previous.get(identity,{})
+            if row.get('pid')==old.get('pid') and row.get('started')==old.get('started'):
+                row['cpu']=old.get('cpu','0')
+    if sample:_CPU_BASELINES[key]=(now,{identity:dict(row)for identity,row in rows.items()})
+
 def read_state(sample=False):
     # Manual refresh and the periodic sampler must not overwrite each other's
     # events/snapshot with overlapping observations.
@@ -20,7 +39,11 @@ def read_state(sample=False):
 def _read_state(sample):
     r=subprocess.run(['/usr/bin/sudo','-n','/usr/local/libexec/artemlab-services','status'],capture_output=True,timeout=15)
     if r.returncode:raise ValueError('Не удалось обновить состояние служб.')
-    rows=plistlib.loads(r.stdout)['services']
+    snapshot=plistlib.loads(r.stdout);rows=snapshot['services'];now=time.time()
+    try:old=data.read_plist(ROOT/'Tools/Service-state.plist')
+    except (OSError,ValueError):old={}
+    previous_rows={r['label']:r for r in old.get('services',[])}
+    measured_cpu({r['label']:r for r in rows},previous_rows,now,sample,'services')
     for row in rows:row['display_name']=data.service_display_name(row['label'],row.get('display_name',NAMES.get(row['label'],row['label'])))
     event_base=ROOT/'Tools/Events';event_base.mkdir(exist_ok=True,mode=0o700)
     previous_path=event_base/'Last-state.plist'
@@ -34,7 +57,7 @@ def _read_state(sample):
             if path.exists()and path.stat().st_size>1_000_000:os.replace(path,Path(str(path)+'.1'))
             fd=os.open(path,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
             with os.fdopen(fd,'a')as f:f.write(datetime.now(data.TZ).strftime('%Y-%m-%d %H:%M:%S')+' '+('Процесс запущен, PID '+str(row['pid'])if row['pid']else'Процесс не запущен')+'; автозапуск '+('включён'if row['enabled']else'выключен')+'; последний код выхода '+str(row.get('last_exit','—'))+'\n')
-    backup.atomic_plist(previous_path,current)
+    if current!=previous:backup.atomic_plist(previous_path,current)
     if sample:
         history=ROOT/'Tools/Service-resources.sqlite3'
         fd=os.open(history,os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600);os.close(fd)
@@ -46,26 +69,19 @@ def _read_state(sample):
                 last=db.execute('SELECT max(t) FROM resources WHERE label=?',(row['label'],)).fetchone()[0]or 0
                 if now-last>=25:db.execute('INSERT INTO resources VALUES(?,?,?,?,?)',(row['label'],now,row['pid'],float(row['cpu']),int(row['rss_kib'])))
             db.execute('DELETE FROM resources WHERE t<?',(now-30*86400,))
-    process_ids=set();worker_map={}
     try:
         engine=data.read_plist(data.SUPPORT/'EngineState.plist');agent_pid=int(engine.get('agent_pid',0))
-        if agent_pid>1:process_ids.add(agent_pid)
+        try:old_resources=data.read_plist(data.SUPPORT/'TunnelResources.plist')
+        except (OSError,ValueError):old_resources={}
+        metrics=snapshot.get('tunnel_processes',{});workers={}
         for path in(data.SUPPORT/'Statistics').glob('*.plist'):
-            st=data.read_plist(path);pid=int(st.get('worker_pid',0))
-            if pid>1:process_ids.add(pid);worker_map[path.stem]=pid
-        metrics={}
-        if process_ids:
-            r=subprocess.run(['/bin/ps','-p',','.join(str(p)for p in sorted(process_ids)),'-o','pid=,ppid=,rss=,%cpu=,etime=,command='],capture_output=True,text=True,errors='replace',timeout=2)
-            for line in r.stdout.splitlines():
-                values=line.split(None,5)
-                if len(values)!=6:continue
-                pid,parent=int(values[0]),int(values[1]);command=values[5]
-                if pid==agent_pid and '/TunnelAgent'not in command:continue
-                if pid!=agent_pid and(parent!=agent_pid or 'gui_worker.py'not in command):continue
-                metrics[pid]={'pid':pid,'rss_kib':int(values[2]),'cpu':values[3],'uptime':values[4]}
-        resource={'agent':metrics.get(agent_pid,{}),'profiles':{key:metrics[pid]for key,pid in worker_map.items()if pid in metrics},'updated':time.time()}
-        backup.atomic_plist(data.SUPPORT/'TunnelResources.plist',resource)
-    except (OSError,ValueError,KeyError,subprocess.TimeoutExpired):pass
+            st=data.read_plist(path);pid=int(st.get('worker_pid',0));value=metrics.get(str(pid))
+            if value and value.get('ppid')==agent_pid:
+                workers[path.stem]=value
+        agent=metrics.get(str(agent_pid),{})
+        measured_cpu(dict(workers,agent=agent),dict(old_resources.get('profiles',{}),agent=old_resources.get('agent',{})),now,sample,'tunnels')
+        backup.atomic_plist(data.SUPPORT/'TunnelResources.plist',{'agent':agent,'profiles':workers,'updated':now})
+    except (OSError,ValueError,KeyError):pass
     result={'ok':True,'services':rows,'updated':time.time()}
     backup.atomic_plist(ROOT/'Tools/Service-state.plist',result)
     return result
@@ -140,7 +156,7 @@ def overview(meta,params):
                     cpu_series.append(dict(t=t,session=str(pid),gap_seconds=step*1.8,**{'in':cpu,'out':0}))
                     ram_series.append(dict(t=t,session=str(pid),gap_seconds=step*1.8,**{'in':rss/1024,'out':0}))
         except sqlite3.Error:pass
-    return {'cpu_series':cpu_series,'ram_series':ram_series,'publications':pub['rows'],'port':port,'health':health(meta,port),'traffic':dict(totals,active=current.get('active',0)if time.time()-last_update<15 else 0),'series':points,'range_start':start,'range_end':end,'message':'Измерения сохраняются до 30 дней. Пробелы на графике — нет измерений. Счётчик соединений не означает число посетителей.','local_address':('127.0.0.1:'+str(port))if port else'','has_samples':bool(points)}
+    return {'cpu_series':cpu_series,'ram_series':ram_series,'publications':pub['rows'],'port':port,'health':health(meta,port),'traffic':dict(totals,active=current.get('active',0)if time.time()-last_update<90 else 0),'series':points,'range_start':start,'range_end':end,'message':'Измерения сохраняются до 30 дней. Пробелы на графике — нет измерений. Счётчик соединений не означает число посетителей.','local_address':('127.0.0.1:'+str(port))if port else'','has_samples':bool(points)}
 
 def backup_key(meta):
     return 'custom-'+meta['label'].removeprefix('home.artemlab.user.')if meta['kind']=='custom'else meta['kind']
@@ -231,7 +247,11 @@ def logs(meta,params):
     return {'text':data.redact('\n\n'.join(blocks))or'Сообщений за выбранный период нет.','message':message}
 
 def main():
-    os.umask(0o077);action,label=sys.argv[1:];raw=sys.stdin.buffer.read(32769)
+    os.umask(0o077);action,label=sys.argv[1:]
+    if action=='serve':
+        import metrics_service
+        metrics_service.serve(sys.modules[__name__]);return
+    raw=sys.stdin.buffer.read(32769)
     if len(raw)>32768:raise ValueError('Слишком большой запрос.')
     params=plistlib.loads(raw)if raw else{}
     if not isinstance(params,dict):raise ValueError('Неверные параметры.')

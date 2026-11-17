@@ -82,6 +82,7 @@ class MigratedApps:
                         if child.expected_guid not in self.enabled:
                             await send(5,core.field(1,child.expected_guid));continue
                         child.guid=child.cleanup_guid=child.expected_guid
+                        child.metrics_changed()
                         await send(34,core.field(1,'online')+core.field(2,child.guid))
                         print('PUBLISHED','https://'+child.route['host'],flush=True)
                     elif kind==29:
@@ -101,6 +102,7 @@ class MigratedApps:
                         if child is None:raise core.SecurityError('unexpected stop acknowledgement')
                         for cid in list(child.channels):await child.close_channel(cid)
                         child.guid=child.cleanup_guid=None
+                        child.metrics_changed()
                     elif kind in (26,28,31):
                         cid=core.integer(msg,1)
                         child=next((x for x in self.routes.values()if cid in x.channels),None)

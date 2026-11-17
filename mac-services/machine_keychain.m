@@ -106,6 +106,17 @@ static OSStatus ReplaceReadAccess(SecKeychainItemRef item, SecAccessRef desired)
   return status;
 }
 
+OSStatus ALSystemKeychainRefreshAccess(const char *service, NSString *account) {
+  SecKeychainRef keychain = NULL; SecKeychainItemRef item = NULL; SecAccessRef access = NULL;
+  OSStatus status = SecKeychainOpen("/Library/Keychains/System.keychain", &keychain);
+  if (!status) status = SecKeychainFindGenericPassword(keychain, strlen(service), service,
+      [account lengthOfBytesUsingEncoding:NSUTF8StringEncoding], [account UTF8String], NULL, NULL, &item);
+  if (!status) status = Access(&access);
+  if (!status) status = ReplaceReadAccess(item, access);
+  if (access) CFRelease(access); if (item) CFRelease(item); if (keychain) CFRelease(keychain);
+  return status;
+}
+
 OSStatus ALSystemKeychainWrite(const char *service, NSString *account,
                                NSData *data) {
   SecKeychainRef keychain = NULL;

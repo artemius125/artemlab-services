@@ -1,6 +1,7 @@
 """Small private atomic counters; no request URLs, headers, tokens, or bodies."""
 import os,stat,time,plistlib,tempfile,uuid,json
 _LAST_HISTORY={}
+_LAST_SNAPSHOT={}
 from pathlib import Path
 FIELDS=('connections','bytes_in','bytes_out')
 def routes(connector):
@@ -14,6 +15,11 @@ def save(profile_id,rows,since):
     base.mkdir(parents=True,exist_ok=True,mode=0o700)
     st=base.lstat()
     if not stat.S_ISDIR(st.st_mode)or st.st_uid!=os.getuid()or st.st_mode&0o077:raise ValueError('unsafe statistics directory')
+    # The heartbeat remains bounded (30 s) for liveness and history; an unchanged
+    # report within that window does not create a temporary file or touch the DB.
+    signature=plistlib.dumps({'since':since,'routes':rows},sort_keys=True)
+    key=str(base/profile_id);now=time.time();old=_LAST_SNAPSHOT.get(key)
+    if old and old[0]==signature and 0<=now-old[1]<29:return
     data=plistlib.dumps({'worker_pid':os.getpid(),'since':since,'updated':time.time(),'routes':rows})
     fd,name=tempfile.mkstemp(prefix='.pending-',dir=base)
     try:
@@ -21,7 +27,7 @@ def save(profile_id,rows,since):
         os.replace(name,base/(profile_id+'.plist'))
     finally:
         if os.path.exists(name):os.unlink(name)
-    now=time.time()
+    _LAST_SNAPSHOT[key]=(signature,now)
     if rows and now-_LAST_HISTORY.get(profile_id,0)>=30:
         import sqlite3
         history=base/'History.sqlite3'

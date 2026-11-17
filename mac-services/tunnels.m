@@ -1,3 +1,5 @@
+#import "event_source.h"
+#import "metrics_client.h"
 #import "tunnels.h"
 #import "control_shared.h"
 #import "publication_model.h"
@@ -61,7 +63,9 @@ static NSTextField *TLabel(NSString *s, CGFloat size) {
     [operations setMaxConcurrentOperationCount:1];
     [self build];
     [self refresh:nil];
-    [NSTimer scheduledTimerWithTimeInterval:3
+    stateEvents=[[ALEventSource alloc]initWithPaths:[NSArray arrayWithObject:TunnelSupport()]
+        target:self selector:@selector(refresh:) signals:NO];
+    [NSTimer scheduledTimerWithTimeInterval:30
                                      target:self
                                    selector:@selector(refresh:)
                                    userInfo:nil
@@ -405,31 +409,8 @@ static NSString *TunnelBytes(double n) {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   NSDictionary *result = nil;
   @try {
-    NSTask *t = [[[NSTask alloc] init] autorelease];
-    NSPipe *out = [NSPipe pipe];
-    [t setLaunchPath:@"/opt/local/bin/python3.12"];
-    [t setArguments:[NSArray
-                        arrayWithObjects:@"-I", @"-B",
-                                         [[NSBundle mainBundle]
-                                             pathForResource:@"tunnel_readout"
-                                                      ofType:@"py"],
-                                         [job objectForKey:@"id"],
-                                         [[job objectForKey:@"hours"]
-                                             description],
-                                         [[job objectForKey:@"port"]
-                                             description],
-                                         nil]];
-    [t setStandardOutput:out];
-    [t setStandardError:[NSFileHandle fileHandleWithNullDevice]];
-    [t launch];
-    NSData *raw = [[out fileHandleForReading] readDataToEndOfFile];
-    NSPropertyListFormat fmt;
-    NSString *error = nil;
-    result = [NSPropertyListSerialization
-        propertyListFromData:raw
-            mutabilityOption:NSPropertyListImmutable
-                      format:&fmt
-            errorDescription:&error];
+    result=ALMetricsRequest(@"tunnel-readout",[job objectForKey:@"id"],
+        [NSDictionary dictionaryWithObjectsAndKeys:[job objectForKey:@"hours"],@"hours",[job objectForKey:@"port"],@"port",nil]);
   } @catch (NSException *e) {
   }
   NSMutableDictionary *packet =
@@ -475,7 +456,7 @@ static NSString *TunnelBytes(double n) {
   NSDictionary *s = [self publicationState:p];
   BOOL running = [[s objectForKey:@"running"] boolValue],
        fresh = [[states objectForKey:@"updated"] doubleValue] >
-               [[NSDate date] timeIntervalSince1970] - 12;
+               [[NSDate date] timeIntervalSince1970] - 90;
   NSDictionary *resource = [NSDictionary
       dictionaryWithContentsOfFile:
           [TunnelSupport()
@@ -533,7 +514,7 @@ static NSString *TunnelBytes(double n) {
               stringByAppendingPathComponent:
                   [identity stringByAppendingString:@".plist"]]];
   BOOL countersFresh = [[current objectForKey:@"updated"] doubleValue] >
-                       [[NSDate date] timeIntervalSince1970] - 15;
+                       [[NSDate date] timeIntervalSince1970] - 90;
   NSDictionary *urls = [NSDictionary
       dictionaryWithContentsOfFile:
           [TunnelSupport()
@@ -627,7 +608,7 @@ static NSString *TunnelBytes(double n) {
     [eventText setString:@"Читаем события…"];
   }
   if ([identity length] && !reading &&
-      [[NSDate date] timeIntervalSince1970] - lastAnalytics >= 10) {
+      [[NSDate date] timeIntervalSince1970] - lastAnalytics >= 30) {
     reading = YES;
     lastAnalytics = [[NSDate date] timeIntervalSince1970];
     NSDictionary *job = [NSDictionary
@@ -662,7 +643,7 @@ static NSString *TunnelBytes(double n) {
     status = @"Отключено";
   BOOL failed = [status rangeOfString:@"Ошибка"].location != NSNotFound;
   BOOL fresh = [[states objectForKey:@"updated"] doubleValue] >
-               [[NSDate date] timeIntervalSince1970] - 12;
+               [[NSDate date] timeIntervalSince1970] - 90;
   return [NSDictionary
       dictionaryWithObjectsAndKeys:[p objectForKey:@"name"] ?: @"Профиль",
                                    @"name",
@@ -1440,7 +1421,7 @@ static NSString *TunnelBytes(double n) {
   NSDictionary *route =
       [[stats objectForKey:@"routes"] objectForKey:[p objectForKey:@"route"]];
   BOOL fresh = [[stats objectForKey:@"updated"] doubleValue] >
-               [[NSDate date] timeIntervalSince1970] - 15;
+               [[NSDate date] timeIntervalSince1970] - 90;
   [s setObject:fresh && [[route objectForKey:@"connected"] boolValue]
                    ? @"Подключено"
                    : @"Соединение ещё не установлено"

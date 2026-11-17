@@ -1,3 +1,5 @@
+#import "event_source.h"
+#import "metrics_client.h"
 #import "workspace.h"
 #import "control_shared.h"
 #include <sys/stat.h>
@@ -125,11 +127,7 @@ static NSString *WBytes(unsigned long long n) {
   feedback = WText(@"", 11);
   [content addSubview:feedback];
   [self rebuild];
-  [NSTimer scheduledTimerWithTimeInterval:30
-                                   target:self
-                                 selector:@selector(tick:)
-                                 userInfo:nil
-                                  repeats:YES];
+
 }
 - (void)selectService {
   NSString *next = [[owner workspaceSelection] objectForKey:@"label"];
@@ -491,6 +489,8 @@ static NSString *WBytes(unsigned long long n) {
   @try {
     if ([action isEqual:@"connect"] || [action isEqual:@"tunnel-policy"])
       result = DeskSendControlWait([job objectForKey:@"params"]);
+    else if ([action isEqual:@"overview"] || [action isEqual:@"logs"] || [action isEqual:@"backups"])
+      result = ALMetricsRequest(action, [job objectForKey:@"label"], [job objectForKey:@"params"]);
     else {
       NSTask *t = [[[NSTask alloc] init] autorelease];
       NSPipe *out = [NSPipe pipe];

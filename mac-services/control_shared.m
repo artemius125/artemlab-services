@@ -559,13 +559,6 @@ NSDictionary *DeskChangeTunnelAccount(NSDictionary *request, NSString *token) {
   return DeskSendControlWait(request);
 }
 NSDictionary *DeskMigrateSystemCredentials(void) {
-  NSData *key = ALKeychainRead(ControlService, @"control-key", NO);
-  if ([key length] != 32)
-    return [NSDictionary
-        dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
-                                     @"Не удалось прочитать ключ управления из "
-                                     @"пользовательской Связки ключей.",
-                                     @"message", nil];
   NSMutableDictionary *tokens = [NSMutableDictionary dictionary];
   NSMutableSet *accounts = [NSMutableSet set];
   NSString *support =
@@ -582,6 +575,16 @@ NSDictionary *DeskMigrateSystemCredentials(void) {
     if ([[p objectForKey:@"hasToken"] boolValue])
       [accounts
           addObject:[p objectForKey:@"credentialID"] ?: [p objectForKey:@"id"]];
+  if (ALSystemTunnelMode())
+    return RunCredentials([NSDictionary dictionaryWithObjectsAndKeys:
+        @"refresh-trust", @"action", [accounts allObjects], @"accounts", nil]);
+  NSData *key = ALKeychainRead(ControlService, @"control-key", NO);
+  if ([key length] != 32)
+    return [NSDictionary
+        dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
+                                     @"Не удалось прочитать ключ управления из "
+                                     @"пользовательской Связки ключей.",
+                                     @"message", nil];
   for (NSString *a in accounts) {
     NSData *d = ALKeychainRead("ru.artemlab.CloudPubDesk.token", a, NO);
     if (![d length])

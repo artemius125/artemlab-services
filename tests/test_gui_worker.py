@@ -109,6 +109,26 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(task,return_exceptions=True)
         self.assertGreaterEqual(len(attempts),2)
 
+    async def test_control_pipe_replaces_periodic_parent_poll(self):
+        p=self.payload();p['seconds']=0;reader=asyncio.StreamReader();reader.feed_eof()
+        class Fake:
+            def __init__(self,*args):pass
+            async def session(self,*args):await asyncio.Event().wait()
+        with patch.object(w.core,'Connector',Fake),patch.object(w.os,'getppid',return_value=p['parent'])as parent:
+            await asyncio.wait_for(w.run(p,reader),2)
+        parent.assert_called_once()
+
+    async def test_statistics_sleep_until_change_or_heartbeat(self):
+        changed=asyncio.Event();reported=asyncio.Event();calls=[]
+        def report():calls.append(1);reported.set()
+        task=asyncio.create_task(w.collect_statistics(report,interval=.1,changed=changed))
+        try:
+            await reported.wait();reported.clear()
+            await asyncio.sleep(.03);self.assertEqual(len(calls),1)
+            await asyncio.wait_for(reported.wait(),.2)
+            self.assertEqual(len(calls),2)
+        finally:task.cancel();await asyncio.gather(task,return_exceptions=True)
+
     async def test_root_is_rejected(self):
         with patch.object(w.os,'geteuid',return_value=0):
             with self.assertRaises(w.core.SecurityError):await w.run(self.payload())

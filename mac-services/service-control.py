@@ -1,6 +1,6 @@
 #!/opt/local/bin/python3.12 -I
-"""Root-owned launchd control for existing home.artemlab jobs only.
-Only the exact read-only 'status' invocation is authorized without a password.
+"""Root-owned mutations for existing home.artemlab jobs only.
+The shell dispatcher routes read-only status to the native helper.
 Mutation is invoked through macOS administrator authorization by the UI.
 """
 import os,sys,re,stat,plistlib,subprocess,pwd,uuid,shutil,time,tempfile
@@ -51,34 +51,6 @@ def remember_keepalive(label,value):
     pending=BOOT_POLICY.with_suffix('.pending')
     with pending.open('wb')as f:plistlib.dump(policies,f)
     os.chown(pending,0,0);os.chmod(pending,0o600);os.replace(pending,BOOT_POLICY)
-def status(jobs):
-    results=[]
-    listing=launch('list')
-    if listing.returncode:raise ValueError('Unable to read launchd state')
-    loaded={}
-    for line in listing.stdout.splitlines():
-        fields=line.split(None,2)
-        if len(fields)!=3 or fields[2]not in jobs:continue
-        pid,code,label=fields
-        if pid!='-'and not pid.isdigit():continue
-        loaded[label]=(int(pid)if pid!='-'else 0,code)
-    pids=sorted({pid for pid,_ in loaded.values()if pid})
-    metrics={}
-    if pids:
-        result=call('/bin/ps','-p',','.join(map(str,pids)),'-o','pid=,rss=,%cpu=,etime=')
-        for line in result.stdout.splitlines():
-            fields=line.split()
-            if len(fields)==4 and fields[0].isdigit()and fields[1].isdigit():
-                metrics[int(fields[0])]=dict(rss_kib=int(fields[1]),cpu=fields[2],uptime=fields[3])
-    policies=boot_policies()
-    for label,(p,d) in jobs.items():
-        pid,exit_status=loaded.get(label,(0,''))
-        row={'label':label,'loaded':label in loaded,'pid':pid,'scheduled':'StartCalendarInterval'in d or'StartInterval'in d,'enabled':bool(d.get('RunAtLoad')or d.get('KeepAlive')or d.get('StartCalendarInterval')or d.get('StartInterval')),'rss_kib':0,'cpu':'0','uptime':'','keepalive_policy':bool(policies.get(label,d.get('KeepAlive',False))),'last_exit':exit_status,'removable':label not in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup','home.artemlab.tunnel-agent','home.artemlab.resource-sampler')}
-        row.update(metrics.get(pid,{}))
-        if label.startswith('home.artemlab.user.'):
-            row.update(custom=True,display_name=d.get('Comment',label),directory=str(HOME/'Servers/Custom'/label[len('home.artemlab.user.'):]),working_dir=d.get('WorkingDirectory',''),local_port=int(d.get('EnvironmentVariables',{}).get('ARTEMLAB_SERVICE_PORT',0)))
-        results.append(row)
-    sys.stdout.buffer.write(plistlib.dumps({'services':results}))
 def validate_request(data):
     if not isinstance(data,dict):raise ValueError('dictionary required')
     name=data.get('name');program=data.get('program');runtime=data.get('runtime');cwd=data.get('working_dir');args=data.get('arguments',[])
@@ -235,7 +207,6 @@ def main():
         if not success:raise SystemExit(1)
         print('RESTORE_COMPLETE_SAFETY_BACKUP_RETAINED');return
     jobs=read_jobs()
-    if sys.argv[1:]==['status']:status(jobs);return
     if len(sys.argv)!=3 or sys.argv[1]not in('start','stop','restart','remove','autostart-on','autostart-off')or sys.argv[2]not in jobs:raise SystemExit(64)
     action,label=sys.argv[1:];path,_=jobs[label]
     if action.startswith('autostart-'):

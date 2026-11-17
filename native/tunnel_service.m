@@ -1,3 +1,4 @@
+#import "../mac-services/event_source.h"
 // System-context tunnel controller. Foundation + Security only; no
 // NSApplication or WindowServer.
 #import "../mac-services/control_shared.h"
@@ -36,6 +37,7 @@ static NSDictionary *ServiceJob(NSString *l) {
   NSInteger selectedIndex;
   BOOL quitting, suppressPublicPrompt;
   NSTimer *shutdownTimer;
+  BOOL controlRetryPending;
 }
 - (void)profilesChanged;
 - (void)selectProfileAtIndex:(NSInteger)i;
@@ -47,6 +49,7 @@ static NSDictionary *ServiceJob(NSString *l) {
 - (void)deskWriteState:(id)s;
 - (void)deskPollControl:(id)s;
 - (void)finishShutdown:(id)s;
+- (void)tick:(id)s;
 - (NSDictionary *)publicationPolicy:(NSDictionary *)r;
 - (NSDictionary *)deletePublication:(NSDictionary *)r;
 - (NSDictionary *)updateProfile:(NSDictionary *)r;
@@ -479,6 +482,17 @@ static NSDictionary *ServiceJob(NSString *l) {
   chmod([p fileSystemRepresentation], 0600);
   exit(0);
 }
+- (void)controlEvent:(ALEventSource *)event {
+  if([event signalNumber])Stopping=1;
+  [self tick:nil];
+}
+- (void)retryControl:(id)sender {
+  controlRetryPending=NO;
+  [self tick:nil];
+}
+- (void)heartbeat:(id)sender {
+  [self deskWriteState:nil];
+}
 - (void)tick:(id)sender {
   if (Stopping && !quitting) {
     quitting = YES;
@@ -500,10 +514,13 @@ static NSDictionary *ServiceJob(NSString *l) {
       if (!flock(fd, LOCK_EX | LOCK_NB)) {
         [self deskPollControl:nil];
         flock(fd, LOCK_UN);
+      } else if(!controlRetryPending) {
+        // Retry only a contended command, never periodically while idle.
+        controlRetryPending=YES;
+        [self performSelector:@selector(retryControl:) withObject:nil afterDelay:.2];
       }
       close(fd);
     }
-    [self deskWriteState:nil];
   }
 }
 @end
@@ -548,18 +565,22 @@ int main(int argc, char **argv) {
   signal(SIGTERM, StopSignal);
   signal(SIGINT, StopSignal);
   signal(SIGPIPE, SIG_IGN);
+  NSString *commands=[dir stringByAppendingPathComponent:@"ServiceDeskControl"];
+  if(mkdir([commands fileSystemRepresentation],0700) && errno!=EEXIST)return 78;
+  if(lstat([commands fileSystemRepresentation],&st)||!S_ISDIR(st.st_mode)||st.st_uid!=getuid()||(st.st_mode&0777)!=0700)return 78;
   App *engine = [App new];
+  ALEventSource *events=[[ALEventSource alloc]initWithPaths:[NSArray arrayWithObject:commands]
+      target:engine selector:@selector(controlEvent:) signals:YES];
+  if(!events)return 78;
   [engine resumeAutomatic];
-  [NSTimer scheduledTimerWithTimeInterval:.5
-                                   target:engine
-                                 selector:@selector(tick:)
-                                 userInfo:nil
-                                  repeats:YES];
+  [engine tick:nil]; // Drain commands already queued before the watch was installed.
+  [NSTimer scheduledTimerWithTimeInterval:30 target:engine selector:@selector(heartbeat:) userInfo:nil repeats:YES];
   while (1) {
     NSAutoreleasePool *iteration = [NSAutoreleasePool new];
-    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate distantFuture]];
     [iteration drain];
   }
+  [events release];
   [engine release];
   [pool drain];
   return 0;

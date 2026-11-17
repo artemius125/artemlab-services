@@ -10,9 +10,10 @@ if [ -e "$app" ]; then
   exit 1
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$agent/Contents/MacOS" "$agent/Contents/Resources"
-/usr/bin/clang -arch x86_64 -mmacosx-version-min=10.6 -isysroot /Developer/SDKs/MacOSX10.6.sdk -fobjc-exceptions -fstack-protector-all -Wl,-pie -Wall -framework Cocoa -framework Security "$src/manager.m" "$src/workspace.m" "$src/tunnels.m" "$src/status_cell.m" "$src/flow-chart.m" "$src/control_shared.m" "$src/machine_keychain.m" -o "$app/Contents/MacOS/MacServers"
-/usr/bin/clang -DARTEMLAB_TUNNEL_DAEMON=1 -arch x86_64 -mmacosx-version-min=10.6 -isysroot /Developer/SDKs/MacOSX10.6.sdk -fobjc-exceptions -fstack-protector-all -Wl,-pie -Wall -framework Foundation -framework Security "$root/native/tunnel_service.m" "$src/control_shared.m" "$src/machine_keychain.m" -o "$agent/Contents/MacOS/TunnelAgent"
+/usr/bin/clang -arch x86_64 -mmacosx-version-min=10.6 -isysroot /Developer/SDKs/MacOSX10.6.sdk -fobjc-exceptions -fstack-protector-all -Wl,-pie -Wall -framework Cocoa -framework Security "$src/event_source.m" "$src/metrics_client.m" "$src/manager.m" "$src/workspace.m" "$src/tunnels.m" "$src/status_cell.m" "$src/flow-chart.m" "$src/control_shared.m" "$src/machine_keychain.m" -o "$app/Contents/MacOS/MacServers"
+/usr/bin/clang -DARTEMLAB_TUNNEL_DAEMON=1 -arch x86_64 -mmacosx-version-min=10.6 -isysroot /Developer/SDKs/MacOSX10.6.sdk -fobjc-exceptions -fstack-protector-all -Wl,-pie -Wall -framework Foundation -framework Security "$src/event_source.m" "$root/native/tunnel_service.m" "$src/control_shared.m" "$src/machine_keychain.m" -o "$agent/Contents/MacOS/TunnelAgent"
 /usr/bin/clang -DARTEMLAB_TUNNEL_DAEMON=1 -arch x86_64 -mmacosx-version-min=10.6 -isysroot /Developer/SDKs/MacOSX10.6.sdk -fobjc-exceptions -fstack-protector-all -Wl,-pie -Wall -framework Foundation -framework Security "$root/native/tunnel_credentials.m" "$src/control_shared.m" "$src/machine_keychain.m" -o "$app/Contents/Helpers/TunnelCredentials"
+/usr/bin/clang -arch x86_64 -mmacosx-version-min=10.6 -isysroot /Developer/SDKs/MacOSX10.6.sdk -fstack-protector-all -Wl,-pie -Wall -framework Foundation "$src/service-status.m" -o "$out/artemlab-service-status"
 /usr/bin/codesign -s - --force "$app/Contents/Helpers/TunnelCredentials"
 cp "$src/"{tunnel_readout.py,remove_publication.py} "$root/legacy_client.py" "$app/Contents/Resources/"
 cp -R "$root/vendor" "$app/Contents/Resources/vendor"
@@ -25,9 +26,9 @@ from pathlib import Path
 import sys,plistlib,struct
 app,agent=map(Path,sys.argv[1:3])
 for path,exe,ident,name in[(app,'MacServers','home.artemlab.ServiceDesk','Сервисы ArtemLab'),(agent,'TunnelAgent','home.artemlab.TunnelAgent','ArtemLab Tunnel Agent')]:
- d={'CFBundleExecutable':exe,'CFBundleIdentifier':ident,'CFBundleName':name,'CFBundleDisplayName':name,'CFBundlePackageType':'APPL','CFBundleShortVersionString':'5.2','CFBundleVersion':'12','LSMinimumSystemVersion':'10.6','NSHighResolutionCapable':False}
+ d={'CFBundleExecutable':exe,'CFBundleIdentifier':ident,'CFBundleName':name,'CFBundleDisplayName':name,'CFBundlePackageType':'APPL','CFBundleShortVersionString':'5.3','CFBundleVersion':'14','LSMinimumSystemVersion':'10.6','NSHighResolutionCapable':False}
  if path==agent:d['LSUIElement']=True
- else:d.update(CFBundleIconFile='AppIcon.icns',CFBundleShortVersionString='5.2.1',CFBundleVersion='13')
+ else:d.update(CFBundleIconFile='AppIcon.icns',CFBundleShortVersionString='5.3',CFBundleVersion='14')
  (path/'Contents/Info.plist').write_bytes(plistlib.dumps(d))
 png=Path(sys.argv[3]).read_bytes();(app/'Contents/Resources/AppIcon.icns').write_bytes(b'icns'+struct.pack('>I',16+len(png))+b'ic09'+struct.pack('>I',8+len(png))+png)
 PY

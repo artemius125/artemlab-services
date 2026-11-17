@@ -22,6 +22,7 @@
 -(void)selectService;
 -(void)updateHeader;
 -(void)reload:(id)sender;
+-(void)tick:(id)sender;
 -(void)layout;
 -(void)capturePreview:(NSString*)path;
 @end

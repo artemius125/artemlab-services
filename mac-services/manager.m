@@ -1,3 +1,5 @@
+#import "event_source.h"
+#import "metrics_client.h"
 #import "control_shared.h"
 #import "publication_model.h"
 #import "service_name_dialog.h"
@@ -88,6 +90,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   BOOL refreshing, changing, reloadingTable;
   NSTimeInterval statusUpdated;
   BOOL statusForced, pendingStatusRefresh;
+  ALEventSource *statusEvents;
   NSTextField *status;
   NSWindow *editor;
   NSTextField *editName, *editProgram, *editDirectory, *editPort;
@@ -140,7 +143,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
                                    @"Desk/EngineState.plist"]];
     if (ok && [[engine objectForKey:@"agent_pid"] intValue] > 0 &&
         [[engine objectForKey:@"updated"] doubleValue] >
-            [[NSDate date] timeIntervalSince1970] - 12) {
+            [[NSDate date] timeIntervalSince1970] - 90) {
       NSDictionary *r =
           DeskSendControlWait([NSDictionary dictionaryWithObject:@"refresh"
                                                           forKey:@"action"]);
@@ -310,7 +313,9 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   [window makeKeyAndOrderFront:nil];
   [NSApp activateIgnoringOtherApps:YES];
   [self refresh:nil];
-  [NSTimer scheduledTimerWithTimeInterval:5
+  statusEvents=[[ALEventSource alloc]initWithPaths:[NSArray arrayWithObject:[Root stringByAppendingPathComponent:@"Tools"]]
+      target:self selector:@selector(refresh:) signals:NO];
+  [NSTimer scheduledTimerWithTimeInterval:30
                                    target:self
                                  selector:@selector(refresh:)
                                  userInfo:nil
@@ -452,7 +457,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
                                                    : nil;
 }
 - (void)refresh:(id)sender {
-  BOOL periodic = [sender isKindOfClass:[NSTimer class]];
+  BOOL periodic = [sender isKindOfClass:[NSTimer class]] || [sender isKindOfClass:[ALEventSource class]];
   if (periodic && (![window isVisible] || [window isMiniaturized] || [NSApp isHidden]))
     return;
   if (refreshing || changing) {
@@ -476,25 +481,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
       result = [NSDictionary dictionaryWithContentsOfFile:
           [Root stringByAppendingPathComponent:@"Tools/Service-state.plist"]];
     } else {
-      NSTask *t = [[[NSTask alloc] init] autorelease];
-      NSPipe *out = [NSPipe pipe];
-      [t setLaunchPath:@"/opt/local/bin/python3.12"];
-      [t setArguments:[NSArray
-                          arrayWithObjects:@"-I", @"-B",
-                                           [Root stringByAppendingPathComponent:
-                                                     @"Tools/maintenance.py"],
-                                           @"status", @"", nil]];
-      [t setStandardOutput:out];
-      [t setStandardError:[NSFileHandle fileHandleWithNullDevice]];
-      [t launch];
-      NSData *d = [[out fileHandleForReading] readDataToEndOfFile];
-      NSPropertyListFormat f;
-      NSString *err = nil;
-      result = [NSPropertyListSerialization
-          propertyListFromData:d
-              mutabilityOption:NSPropertyListImmutable
-                        format:&f
-              errorDescription:&err];
+      result = ALMetricsRequest(@"status", @"", nil);
     }
   } @catch (NSException *e) {
   }
@@ -578,6 +565,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   if ([mainMode selectedSegment] == 0) {
     [workspace selectService];
     if (statusForced) [workspace reload:nil];
+    else [workspace tick:nil];
   }
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)t {

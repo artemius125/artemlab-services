@@ -118,7 +118,7 @@ def publications(meta,params):
         route_guid='1a084e3a-3220-4e57-a617-08bc793a3cfd'if kind=='journal'else'c3a3beee-1c80-4907-a729-72ff858d54da'if kind=='tasks'else''
         if adapter=='personal-apps'and route_guid in p.get('removedRoutes',[]):continue
         identity=p['id'];statpath=SUPPORT/'Statistics'/(identity+'.plist')
-        try:st=read_plist(statpath);live=__import__('time').time()-st['updated']<15 and any(r.get('connected')for r in st.get('routes',{}).values()if r.get('local_port')==port)
+        try:st=read_plist(statpath);live=__import__('time').time()-st['updated']<90 and any(r.get('connected')for r in st.get('routes',{}).values()if r.get('local_port')==port)
         except (OSError,ValueError,KeyError):live=False
         url=URLS.get(kind,urls.get(identity,''));state=states.get(identity,{})
         status='Подключено'if live else state.get('status','Отключено')

@@ -58,9 +58,11 @@ def main():
         config=rollback/'New-installation.plist';config.write_bytes(plistlib.dumps(settings));config.chmod(0o644)
         replace(config,installation/'Installation.plist',0o644)
         replace(source/'service_runtime.py',Path('/usr/local/libexec/service_runtime.py'),0o644)
-        replace(source/'service-control.py',Path('/usr/local/libexec/artemlab-services'),0o755)
+        replace(source/'service-control.py',Path('/usr/local/libexec/artemlab-services.py'),0o755)
+        replace(args.build.resolve()/'artemlab-service-status',Path('/usr/local/libexec/artemlab-service-status'),0o755)
+        replace(source/'service-control.sh',Path('/usr/local/libexec/artemlab-services'),0o755)
         # Dependencies first: the existing sampler/backup jobs can keep running.
-        for name in('generic_backup.py','service_runtime.py','import_project.py','backup.py','desk_data.py','maintenance.py'):
+        for name in('generic_backup.py','service_runtime.py','import_project.py','backup.py','desk_data.py','maintenance.py','metrics_service.py','tunnel_readout.py'):
             replace(source/name,home/'Servers/Tools'/name,0o700,True)
         if app.exists():app.rename(rollback/app.name);app_moved=True
         pending.rename(app)

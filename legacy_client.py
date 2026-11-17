@@ -214,6 +214,10 @@ class Connector:
         self.persistent = False
         self.metrics = {"connections":0,"bytes_in":0,"bytes_out":0}
 
+    def metrics_changed(self):
+        event=getattr(self,'metrics_event',None)
+        if event is not None:event.set()
+
     async def send(self, kind, payload=b''):
         await asyncio.wait_for(self.ws.send(field(kind, payload)), IO_TIMEOUT)
 
@@ -231,6 +235,7 @@ class Connector:
             await asyncio.gather(ch['task'], return_exceptions=True)
             if self.channels.get(cid) is ch:
                 self.channels.pop(cid)
+                self.metrics_changed()
 
     async def forward(self, cid, ch):
         try:
@@ -252,6 +257,7 @@ class Connector:
                         ch['credit'] -= len(chunk)
                         await self.send(26, field(1, cid) + field(2, chunk))
                         self.metrics["bytes_out"] += len(chunk)
+                        self.metrics_changed()
 
                 async def download():
                     while True:
@@ -259,6 +265,7 @@ class Connector:
                         writer.write(chunk)
                         await asyncio.wait_for(writer.drain(), IO_TIMEOUT)
                         self.metrics["bytes_in"] += len(chunk)
+                        self.metrics_changed()
                         await self.send(31, field(1, cid) + field(2, len(chunk)))
 
                 tasks = [asyncio.create_task(upload()), asyncio.create_task(download())]
@@ -281,6 +288,7 @@ class Connector:
                 await self.send(28, field(1, cid))
             if self.channels.get(cid) is ch:
                 self.channels.pop(cid)
+                self.metrics_changed()
 
     def endpoint_matches(self, ep):
         local = decode(ep.get(6, b''), repeated=(8, 11, 12))
@@ -301,6 +309,7 @@ class Connector:
                     or not self.endpoint_matches(msg) or self.guid not in (None, guid)):
                 raise SecurityError('publication does not match requested security policy')
             self.guid = guid
+            self.metrics_changed()
             await self.send(34, field(1, 'online') + field(2, guid))
             host = string(msg, 4)
             if not re.fullmatch(r'[a-z0-9-]+\.cloudpub\.ru', host) or integer(msg, 5) != 443 or integer(msg, 3) != 1:
@@ -321,6 +330,7 @@ class Connector:
             ch['task'] = task
             self.channels[cid] = ch
             self.metrics["connections"] += 1
+            self.metrics_changed()
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
         elif kind == 26:

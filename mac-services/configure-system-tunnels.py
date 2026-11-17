@@ -75,16 +75,18 @@ def activate(previous_install):
         settings['TunnelMode']='System';atomic(CONFIG,plistlib.dumps(settings))
         common={'UserName':user.pw_name,'RunAtLoad':True,'Umask':63,'EnvironmentVariables':{'HOME':str(home),'PATH':'/opt/local/bin:/usr/bin:/bin','LANG':'en_US.UTF-8'},'StandardOutPath':'/dev/null'}
         jobs=[dict(common,Label=LABELS[0],ProgramArguments=[str(AGENT)],KeepAlive=True,ThrottleInterval=15,ExitTimeOut=5,SessionCreate=True,StandardErrorPath=str(home/'Servers/Logs/tunnel-controller.log')),
-              dict(common,Label=LABELS[1],ProgramArguments=['/opt/local/bin/python3.12','-I','-B',str(home/'Servers/Tools/maintenance.py'),'sample',''],StartInterval=30,StandardErrorPath=str(home/'Servers/Logs/resource-sampler.log'))]
+              dict(common,Label=LABELS[1],ProgramArguments=['/opt/local/bin/python3.12','-I','-B',str(home/'Servers/Tools/maintenance.py'),'serve',''],KeepAlive=True,ThrottleInterval=10,ExitTimeOut=15,StandardErrorPath=str(home/'Servers/Logs/resource-sampler.log'))]
+        started=time.time()
         for job in jobs:
             path=Path('/Library/LaunchDaemons')/(job['Label']+'.plist')
             run('/bin/launchctl','unload',str(path),check=False)
             atomic(path,plistlib.dumps(job));run('/bin/launchctl','load','-w',str(path))
-        started=time.time()
         for _ in range(60):
             try:state=plistlib.loads((support/'EngineState.plist').read_bytes())
             except (OSError,ValueError):state={}
-            if state.get('updated',0)>started and state.get('agent_pid',0)>1:break
+            try:metrics=plistlib.loads((home/'Servers/Tools/Service-state.plist').read_bytes())
+            except (OSError,ValueError):metrics={}
+            if state.get('updated',0)>started and state.get('agent_pid',0)>1 and metrics.get('updated',0)>started and (support/'Metrics.sock').is_socket():break
             time.sleep(.25)
         else:raise RuntimeError('System controller did not publish a fresh heartbeat')
     except BaseException:
