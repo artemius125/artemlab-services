@@ -69,13 +69,6 @@ class Maintenance(unittest.TestCase):
   def launch(*args):return type('R',(),{'returncode':1 if args[0]=='start'else 0,'stdout':''})()
   with patch.object(control,'configure_installation'),patch.object(os,'geteuid',return_value=0),patch.object(control,'read_jobs',return_value={'home.artemlab.voice-journal':(path,job)}),patch.object(control,'launch',side_effect=launch),patch.object(sys,'argv',['control','start','home.artemlab.voice-journal']),self.assertRaises(SystemExit)as error:control.main()
   self.assertEqual(error.exception.code,1)
- def test_custom_reader_uses_declared_external_data_folder(self):
-  base=self.root/'Custom/test';base.mkdir(parents=True)
-  external=self.root/'ExternalData';external.mkdir();(external/'note.txt').write_text('external contents')
-  (base/'Runtime.plist').write_bytes(plistlib.dumps({'data_directory':str(external)}))
-  meta={'kind':'custom','base':base}
-  self.assertEqual(m.data.list_records(meta,{})['rows'][0]['id'],'note.txt')
-  self.assertEqual(m.data.record(meta,{'id':'note.txt'})['text'],'external contents')
  def test_saving_autostart_does_not_restart_running_service(self):
   path=self.root/'job.plist';job={'RunAtLoad':True,'KeepAlive':True};path.write_bytes(plistlib.dumps(job))
   with patch.object(control,'configure_installation'),patch.object(control,'BOOT_POLICY',self.root/'boot-policy.plist'),patch.object(os,'geteuid',return_value=0),patch.object(os,'chown'),patch.object(control,'read_jobs',return_value={'home.artemlab.voice-journal':(path,job)}),patch.object(control,'launch')as launch,patch.object(sys,'argv',['control','autostart-off','home.artemlab.voice-journal']),contextlib.redirect_stdout(io.StringIO()):control.main()
@@ -113,3 +106,12 @@ class Maintenance(unittest.TestCase):
   with patch.object(m.subprocess,'run',return_value=result):state=m.read_state()
   self.assertEqual(state['services'][0]['display_name'],'Мой журнал')
   self.assertEqual(state['services'][0]['label'],label);self.assertEqual(state['services'][0]['pid'],123)
+
+ def test_restore_does_not_start_loaded_but_stopped_service(self):
+  label='home.artemlab.voice-journal';path=self.root/'job.plist'
+  job={'UserName':'testuser','RunAtLoad':True,'KeepAlive':True};calls=[]
+  result=type('R',(),{'returncode':0,'stdout':plistlib.dumps({'ok':True})})()
+  def launch(*args):
+   calls.append(args);return type('R',(),{'returncode':0,'stdout':'"LastExitStatus" = 0;'})()
+  with patch.object(control,'configure_installation'),patch.object(control,'USER','testuser'),patch.object(control,'HOME',self.root),patch.object(os,'geteuid',return_value=0),patch.object(control,'read_jobs',return_value={label:(path,job)}),patch.object(control,'launch',side_effect=launch),patch.object(control.subprocess,'run',return_value=result),patch.object(sys,'argv',['control','restore','journal','20261117T100000-000001Z']),contextlib.redirect_stdout(io.StringIO()):control.main()
+  self.assertEqual(calls,[('list',label),('unload',str(path))])

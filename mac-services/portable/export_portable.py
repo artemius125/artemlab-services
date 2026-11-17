@@ -22,7 +22,14 @@ def copy_tree(source,destination,allowed=None,ancestors=(),copied=None):
     if source.is_dir():
         destination.mkdir(mode=0o700,parents=True,exist_ok=True)
         for child in sorted(source.iterdir()):
-            if child.name in SKIP or child.name.endswith(('-wal','-shm','-journal')):continue
+            if child.name in SKIP:continue
+            # Only SQLite sidecars are redundant with an online database copy.
+            # Ordinary files and directories can legitimately share these suffixes.
+            if child.is_file()and not child.is_symlink()and child.name.endswith(('-wal','-shm','-journal')):
+                database=child.with_name(child.name.rsplit('-',1)[0])
+                if database.is_file()and database.resolve().is_relative_to(allowed):
+                    with database.open('rb')as stream:
+                        if stream.read(16)==b'SQLite format 3\x00':continue
             copy_tree(child,destination/child.name,allowed,ancestors+(resolved,),copied)
     elif source.is_file():
         with source.open('rb')as f:header=f.read(16)

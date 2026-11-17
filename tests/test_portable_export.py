@@ -54,3 +54,13 @@ class PortableTests(unittest.TestCase):
    with sqlite3.connect(path)as db:db.execute('create table example(value)')
    files=portable.manifest(root);self.assertIn('Настройки.sqlite3',files)
    (root/'Состав копии.json').write_text(json.dumps({'format':1,'files':files}));self.assertTrue(portable.verify(root)['verified'])
+ def test_ordinary_files_and_directories_with_sqlite_suffix_are_preserved(self):
+  with tempfile.TemporaryDirectory()as d:
+   root=Path(d);src=root/'source';src.mkdir();dst=root/'copy'
+   (src/'work-journal').mkdir();(src/'work-journal'/'entry').write_text('keep directory')
+   (src/'notes').write_text('plain text');(src/'notes-wal').write_text('keep file')
+   (src/'orphan-shm').write_text('keep orphan')
+   portable.copy_tree(src,dst)
+   self.assertEqual((dst/'work-journal'/'entry').read_text(),'keep directory')
+   self.assertEqual((dst/'notes-wal').read_text(),'keep file')
+   self.assertEqual((dst/'orphan-shm').read_text(),'keep orphan')

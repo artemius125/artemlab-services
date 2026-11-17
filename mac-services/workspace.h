@@ -13,7 +13,7 @@
 @end
 @interface Workspace:NSObject <NSTableViewDataSource,NSTableViewDelegate,NSTextFieldDelegate>{
  id<WorkspaceOwner>owner;NSView *content,*page;NSSegmentedControl *tabs;NSTextField *resources;FlowChart*cpuChart,*ramChart;
- NSTextField *heading,*summary,*feedback,*connection,*metrics,*backupInfo;NSButton *runButton,*autoButton,*connectButton,*openButton,*detailsButton;NSPopUpButton *period,*logFilter;NSSearchField *search;NSScrollView *textScroll,*listScroll;NSTextView *text;NSTableView *list;FlowChart *chart;NSArray *rows,*publications;NSDictionary *lastBackup;NSString *label;NSOperationQueue *operations;BOOL busy,mutation;NSUInteger revision;NSWindow *settings;NSButton *policyEnabled;NSPopUpButton *policyInterval,*policyRetention;NSTextField *policyPath;NSTimer *searchTimer;
+ NSTextField *heading,*summary,*feedback,*connection,*metrics,*backupInfo;NSButton *runButton,*autoButton,*tunnelAutoButton,*connectButton,*openButton,*detailsButton;NSPopUpButton *period,*logFilter;NSSearchField *search;NSScrollView *textScroll,*listScroll;NSTextView *text;NSTableView *list;FlowChart *chart;NSArray *rows,*publications;NSDictionary *lastBackup;NSString *label;NSOperationQueue *operations;BOOL busy,mutation;NSUInteger revision;NSWindow *settings;NSButton *policyEnabled;NSPopUpButton *policyInterval,*policyRetention;NSTextField *policyPath;NSTimer *searchTimer;
 }
 -(NSButton*)toolButton:(NSInteger)tag;
 -(void)build;-(void)rebuild;-(void)showSettings;-(void)request:(NSString*)action params:(NSDictionary*)params mutating:(BOOL)mutating;

@@ -2,7 +2,7 @@
 #import <Cocoa/Cocoa.h>
 static NSString*TestNamesPath;
 #define ARTEMLAB_SERVICE_NAMES_PATH TestNamesPath
-#import "../service_names.h"
+#import "../service_name_dialog.h"
 @interface NameDialogReview:NSObject<NSApplicationDelegate>
 @end
 @implementation NameDialogReview

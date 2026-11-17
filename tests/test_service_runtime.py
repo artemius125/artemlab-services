@@ -40,3 +40,10 @@ class ServiceRuntimeTests(unittest.TestCase):
  def test_dependency_list_and_endpoints_are_bounded(self):
   for key,value in [('dependencies',['/bin/sh']),('connections',['localhost:99999']),('connections',['user:pass@db:5432']),('connections',['host:1']*33)]:
    with self.subTest(key=key),self.assertRaises(ValueError):runtime.configuration(dict(self.data,**{key:value}))
+ def test_check_rejects_nonexecutable_program(self):
+  self.data['runtime']='executable';self.program.chmod(0o600)
+  with self.assertRaisesRegex(ValueError,'разрешения'):runtime.inspect(self.data,[str(self.program)])
+ def test_check_validates_data_and_tls_paths(self):
+  for key in ('data_directory','origin_ca'):
+   with self.subTest(key=key),self.assertRaises(ValueError):
+    runtime.inspect(dict(self.data,**{key:str(Path(self.tmp.name)/'missing')}),[])

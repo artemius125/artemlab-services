@@ -31,7 +31,7 @@ def main():
     app=Path('/Applications/Сервисы ArtemLab.app')
     pending=app.with_name(app.name+'.install-pending')
     if pending.exists():raise ValueError('A previous installation is incomplete')
-    shutil.copytree(new,pending)
+    shutil.copytree(new,pending,symlinks=True)
     for path in(pending,*pending.rglob('*')):os.chown(path,0,0)
     writes=[];app_moved=False
     def replace(src,dst,mode,user_file=False):
@@ -53,7 +53,9 @@ def main():
         installation=Path('/Library/Application Support/ArtemLab')
         installation.mkdir(exist_ok=True,mode=0o755)
         if installation.is_symlink()or installation.stat().st_uid!=0 or installation.stat().st_mode&0o022:raise ValueError('Unsafe installation directory')
-        config=rollback/'New-installation.plist';config.write_bytes(plistlib.dumps({'UserName':user.pw_name}));config.chmod(0o644)
+        settings=plistlib.loads((installation/'Installation.plist').read_bytes())if(installation/'Installation.plist').exists()else{}
+        settings['UserName']=user.pw_name
+        config=rollback/'New-installation.plist';config.write_bytes(plistlib.dumps(settings));config.chmod(0o644)
         replace(config,installation/'Installation.plist',0o644)
         replace(source/'service_runtime.py',Path('/usr/local/libexec/service_runtime.py'),0o644)
         replace(source/'service-control.py',Path('/usr/local/libexec/artemlab-services'),0o755)

@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import datetime,timezone,timedelta
 from zoneinfo import ZoneInfo
 import os,sqlite3,shutil,sys,plistlib,fcntl,re,tempfile
+from contextlib import closing
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import generic_backup
 ROOT=Path.home()/'Servers'
@@ -67,7 +68,7 @@ def backup(key):
     for name in names:
         source=base/'Data'/name
         if not source.exists():raise FileNotFoundError('required database is missing')
-        with sqlite3.connect('file:'+str(source)+'?mode=ro',uri=True)as a,sqlite3.connect(destination/name)as b:
+        with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True))as a,closing(sqlite3.connect(destination/name))as b:
             a.backup(b)
             if b.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise RuntimeError('SQLite integrity check failed')
         os.chmod(destination/name,0o600)
@@ -78,9 +79,11 @@ def backup(key):
 
 def complete(key,path):
     try:
+        if path.is_symlink()or(path/'COMPLETE.plist').is_symlink():return False
         m=plistlib.loads((path/'COMPLETE.plist').read_bytes());names=APPS[key][1]
+        if not isinstance(m,dict)or m.get('application',key)!=key:return False
         if key.startswith('custom-')and not generic_backup.verify(path):return False
-        return m.get('verified')is True and m.get('files')==names and all((path/n).is_file()for n in names)
+        return m.get('verified')is True and m.get('files')==names and all((path/n).is_file()and not(path/n).is_symlink()for n in names)
     except (OSError,ValueError):return False
 
 def prune(key,current):
@@ -103,13 +106,13 @@ def main():
         today=datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat();due=sys.argv[1:]==['--if-due'];keys=list(APPS)if due or len(sys.argv)==1 else[sys.argv[1]]
         failed=False
         for key in keys:
-            cfg=policy(key);saved=state.get(key,{});previous=Path(saved.get('directory','/nonexistent'))
-            try:age=(datetime.now(timezone.utc)-datetime.fromisoformat(saved.get('success_utc',''))).total_seconds()
-            except ValueError:age=float('inf')
-            # Daily policies keep the existing calendar-day catch-up behavior.
-            fresh=saved.get('date')==today if cfg['interval_hours']==24 else age<cfg['interval_hours']*3600
-            if due and(not cfg['enabled']or(fresh and complete(key,previous)and previous.parent==Path(cfg['destination']))):continue
             try:
+                cfg=policy(key);saved=state.get(key,{});previous=Path(saved.get('directory','/nonexistent'))
+                try:age=(datetime.now(timezone.utc)-datetime.fromisoformat(saved.get('success_utc',''))).total_seconds()
+                except ValueError:age=float('inf')
+                # Daily policies keep the existing calendar-day catch-up behavior.
+                fresh=saved.get('date')==today if cfg['interval_hours']==24 else age<cfg['interval_hours']*3600
+                if due and(not cfg['enabled']or(fresh and complete(key,previous)and previous.parent==Path(cfg['destination']))):continue
                 destination=backup(key)
                 state[key]={'date':today,'success_utc':datetime.now(timezone.utc).isoformat(),'directory':str(destination)}
                 atomic_plist(state_path,state);prune(key,destination)

@@ -45,3 +45,16 @@ class FactoryPolicy(unittest.TestCase):
   self.assertEqual(job.read_bytes(),b'old job');self.assertEqual(runtime.read_bytes(),b'old private runtime')
   self.assertEqual(plistlib.loads(boot.read_bytes()),{'service':False})
   self.assertIn(('unload',str(job)),calls);self.assertEqual(calls[-2:],[('load',str(job)),('start','service')])
+ def test_bad_job_does_not_hide_valid_jobs(self):
+  from unittest.mock import patch
+  import plistlib
+  base=Path(self.tmp.name);valid=base/'home.artemlab.good.plist'
+  valid.write_bytes(plistlib.dumps({'Label':'home.artemlab.good'}));valid.chmod(0o644)
+  (base/'home.artemlab.broken.plist').write_bytes(b'broken XML')
+  (base/'home.artemlab.array.plist').write_bytes(plistlib.dumps(['not a job']))
+  (base/'home.artemlab.link.plist').symlink_to(valid)
+  original=os.fstat
+  def root_owned(fd):
+   values=list(original(fd));values[4]=0;return os.stat_result(values)
+  with patch.object(policy,'BASE',base),patch.object(os,'fstat',side_effect=root_owned):
+   self.assertEqual(set(policy.read_jobs()),{'home.artemlab.good'})

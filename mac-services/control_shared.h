@@ -1,4 +1,4 @@
-#import <Cocoa/Cocoa.h>
+#import <Foundation/Foundation.h>
 #import <Security/Security.h>
 BOOL DeskInitializeControl(void);
 NSData *DeskControlKey(void);
@@ -13,3 +13,6 @@ OSStatus DeskStoreTunnelToken(NSString *account,NSString *token);
 BOOL DeskEnsureControl(void);
 
 NSDictionary*DeskRemoveRemotePublication(NSDictionary*profile);
+
+NSDictionary *DeskChangeTunnelAccount(NSDictionary *request, NSString *token);
+NSDictionary *DeskMigrateSystemCredentials(void);

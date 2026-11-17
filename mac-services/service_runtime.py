@@ -66,8 +66,15 @@ def configuration(data):
 def inspect(data, command, check_dependencies=True):
     env, dependencies, probes, interpreter, requirements = configuration(data)
     cwd = Path(data['working_dir'])
-    if not cwd.is_dir() or not Path(data['program']).is_file():
+    program = Path(data['program'])
+    if not cwd.is_absolute() or not cwd.is_dir() or not program.is_absolute() or not program.is_file():
         raise ValueError('Рабочая папка или программа больше не существует.')
+    if data['runtime'] not in ('python', 'shell', 'executable'):
+        raise ValueError('Неизвестный тип запуска.')
+    if data['runtime'] == 'executable' and not os.access(program, os.X_OK):
+        raise ValueError('Файл программы не имеет разрешения на выполнение.')
+    if data['runtime'] in ('python', 'shell') and not os.access(program, os.R_OK):
+        raise ValueError('Файл скрипта недоступен для чтения.')
     if check_dependencies:
         if dependencies:
             result = subprocess.run(['/usr/bin/sudo', '-n', '/usr/local/libexec/artemlab-services', 'status'], capture_output=True, timeout=15)

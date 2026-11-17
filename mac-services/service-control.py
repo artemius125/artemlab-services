@@ -28,13 +28,16 @@ def configure_installation():
 def read_jobs():
     jobs={}
     for p in sorted(BASE.glob('home.artemlab.*.plist')):
-        fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
-        with os.fdopen(fd,'rb')as f:
-            st=os.fstat(f.fileno())
-            if st.st_uid!=0 or st.st_mode&0o022 or not stat.S_ISREG(st.st_mode):continue
-            d=plistlib.load(f)
+        try:
+            fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb')as f:
+                st=os.fstat(f.fileno())
+                if st.st_uid!=0 or st.st_mode&0o022 or not stat.S_ISREG(st.st_mode)or st.st_size>131072:continue
+                d=plistlib.load(f)
+            if not isinstance(d,dict):continue
+        except (OSError,ValueError,plistlib.InvalidFileException):continue
         label=d.get('Label','')
-        if label!=p.stem or not re.fullmatch(r'home\.artemlab\.[a-z0-9.-]{1,80}',label):continue
+        if not isinstance(label,str)or label!=p.stem or not re.fullmatch(r'home\.artemlab\.[a-z0-9.-]{1,80}',label):continue
         jobs[label]=(p,d)
     return jobs
 def call(*args):return subprocess.run(args,capture_output=True,text=True,timeout=12)
@@ -56,7 +59,7 @@ def status(jobs):
     for label,(p,d) in jobs.items():
         r=launch('list',label);m=re.search(r'"PID"\s*=\s*(\d+)',r.stdout)
         pid=int(m[1])if m else 0
-        row={'label':label,'loaded':r.returncode==0,'pid':pid,'scheduled':'StartCalendarInterval'in d or'StartInterval'in d,'enabled':bool(d.get('RunAtLoad')or d.get('KeepAlive')or d.get('StartCalendarInterval')or d.get('StartInterval')),'rss_kib':0,'cpu':'0','uptime':'','keepalive_policy':bool(boot_policies().get(label,d.get('KeepAlive',False))),'last_exit':re.search(r'"LastExitStatus"\s*=\s*(-?\d+)',r.stdout).group(1)if re.search(r'"LastExitStatus"\s*=\s*(-?\d+)',r.stdout)else'','removable':label not in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup')}
+        row={'label':label,'loaded':r.returncode==0,'pid':pid,'scheduled':'StartCalendarInterval'in d or'StartInterval'in d,'enabled':bool(d.get('RunAtLoad')or d.get('KeepAlive')or d.get('StartCalendarInterval')or d.get('StartInterval')),'rss_kib':0,'cpu':'0','uptime':'','keepalive_policy':bool(boot_policies().get(label,d.get('KeepAlive',False))),'last_exit':re.search(r'"LastExitStatus"\s*=\s*(-?\d+)',r.stdout).group(1)if re.search(r'"LastExitStatus"\s*=\s*(-?\d+)',r.stdout)else'','removable':label not in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup','home.artemlab.tunnel-agent','home.artemlab.resource-sampler')}
         if pid:
             fields=call('/bin/ps','-p',str(pid),'-o','rss=,%cpu=,etime=').stdout.split()
             if len(fields)==3:row.update(rss_kib=int(fields[0]),cpu=fields[1],uptime=fields[2])
@@ -212,9 +215,11 @@ def main():
             result=subprocess.run(['/usr/bin/sudo','-u',USER,'-H','/opt/local/bin/python3.12','-I','-B',str(HOME/'Servers/Tools/desk_data.py'),'restore-data',label],input=plistlib.dumps({'snapshot':copy}),capture_output=True,timeout=120)
             success=plistlib.loads(result.stdout).get('ok')is True and result.returncode==0
         finally:
-            if loaded:
+            # Loading a RunAtLoad/KeepAlive job starts it implicitly. A stopped
+            # service must stay stopped after restore, including failed restores.
+            if was_running:
                 if launch('load',str(path)).returncode:raise SystemExit(1)
-                if was_running and launch('start',label).returncode:raise SystemExit(1)
+                if launch('start',label).returncode:raise SystemExit(1)
         if not success:raise SystemExit(1)
         print('RESTORE_COMPLETE_SAFETY_BACKUP_RETAINED');return
     jobs=read_jobs()
@@ -222,7 +227,7 @@ def main():
     if len(sys.argv)!=3 or sys.argv[1]not in('start','stop','restart','remove','autostart-on','autostart-off')or sys.argv[2]not in jobs:raise SystemExit(64)
     action,label=sys.argv[1:];path,_=jobs[label]
     if action.startswith('autostart-'):
-        if label in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup'):raise SystemExit(64)
+        if label in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup','home.artemlab.tunnel-agent','home.artemlab.resource-sampler'):raise SystemExit(64)
         job=jobs[label][1];on=action=='autostart-on'
         policies=boot_policies();wanted=policies.get(label,job.get('KeepAlive',False));remember_keepalive(label,wanted);job['RunAtLoad']=on;job['KeepAlive']=wanted if on else False
         pending=path.with_suffix('.pending')
@@ -230,7 +235,7 @@ def main():
         os.chown(pending,0,0);os.chmod(pending,0o644);os.replace(pending,path)
         print('AUTOSTART_SAVED_FOR_NEXT_BOOT');return
     if action=='remove':
-        if label in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup')or jobs[label][1].get('UserName')!=USER:raise SystemExit(64)
+        if label in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup','home.artemlab.tunnel-agent','home.artemlab.resource-sampler')or jobs[label][1].get('UserName')!=USER:raise SystemExit(64)
         if launch('list',label).returncode==0 and launch('unload',str(path)).returncode:raise SystemExit(1)
         backup=Path('/var/root/artemlab-security-backups');backup.mkdir(exist_ok=True)
         shutil.move(str(path),str(backup/('removed-'+label+'-'+str(time.time_ns())+'.plist')))

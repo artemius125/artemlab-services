@@ -7,7 +7,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import desk_data as data
 import backup
 ROOT=data.ROOT
-NAMES={'home.artemlab.voice-journal':'Бортовой журнал','home.artemlab.task-tracker':'Task Tracker','home.artemlab.repovault':'RepoVault','home.artemlab.cooling':'Охлаждение Mac mini','home.artemlab.fail2ban':'Защита SSH','home.artemlab.personal-apps-backup':'Резервное копирование'}
+NAMES={'home.artemlab.tunnel-agent':'Туннели — системная служба','home.artemlab.resource-sampler':'История ресурсов','home.artemlab.voice-journal':'Бортовой журнал','home.artemlab.task-tracker':'Task Tracker','home.artemlab.repovault':'RepoVault','home.artemlab.cooling':'Охлаждение Mac mini','home.artemlab.fail2ban':'Защита SSH','home.artemlab.personal-apps-backup':'Резервное копирование'}
 def read_state(sample=False):
     r=subprocess.run(['/usr/bin/sudo','-n','/usr/local/libexec/artemlab-services','status'],capture_output=True,timeout=15)
     if r.returncode:raise ValueError('Не удалось обновить состояние служб.')
@@ -93,11 +93,12 @@ def overview(meta,params):
             # Import the old small history for display without changing it.
             history=data.SUPPORT/'Statistics'/(p['profile_id']+'.history.jsonl')
             if history.exists():
-                for line in history.open():
-                    try:
-                        sample=json.loads(line)
-                        if start-90<=sample['t']<=end:samples.append(sample)
-                    except (ValueError,KeyError,TypeError):continue
+                with history.open()as stream:
+                    for line in stream:
+                        try:
+                            sample=json.loads(line)
+                            if start-90<=sample['t']<=end:samples.append(sample)
+                        except (ValueError,KeyError,TypeError):continue
             if history_db.exists():
                 with contextlib.closing(sqlite3.connect('file:'+str(history_db)+'?mode=ro',uri=True,timeout=2))as db:
                     for t,session,connections,bytes_in,bytes_out,active in db.execute('SELECT t,session,connections,bytes_in,bytes_out,active FROM samples WHERE profile=? AND port=? AND t>=? AND t<=? ORDER BY t',(p['profile_id'],port,start-90,end)):

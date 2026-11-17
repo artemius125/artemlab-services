@@ -1,140 +1,1020 @@
 #import "workspace.h"
 #import "control_shared.h"
 #include <sys/stat.h>
-static NSString*RootPath;
-static NSTextField*WText(NSString*s,CGFloat size){NSTextField*f=[[[NSTextField alloc]initWithFrame:NSZeroRect]autorelease];[f setStringValue:s?:@""];[f setEditable:NO];[f setSelectable:NO];[[f cell]setScrollable:NO];[f setBordered:NO];[f setDrawsBackground:NO];[f setFont:[NSFont systemFontOfSize:size]];return f;}
-static NSString*WBytes(unsigned long long n){double v=n;NSArray*u=[NSArray arrayWithObjects:@"Б",@"КБ",@"МБ",@"ГБ",nil];NSUInteger i=0;while(v>=1024&&i<3){v/=1024;i++;}return[NSString stringWithFormat:i?@"%.1f %@":@"%.0f %@",v,[u objectAtIndex:i]];}
-@interface MaintenanceView:NSView{Workspace*controller;}
--(void)setController:(Workspace*)owner;
+static NSString *RootPath;
+static NSTextField *WText(NSString *s, CGFloat size) {
+  NSTextField *f = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+  [f setStringValue:s ?: @""];
+  [f setEditable:NO];
+  [f setSelectable:NO];
+  [[f cell] setScrollable:NO];
+  [f setBordered:NO];
+  [f setDrawsBackground:NO];
+  [f setFont:[NSFont systemFontOfSize:size]];
+  return f;
+}
+static NSString *WBytes(unsigned long long n) {
+  double v = n;
+  NSArray *u = [NSArray arrayWithObjects:@"Б", @"КБ", @"МБ", @"ГБ", nil];
+  NSUInteger i = 0;
+  while (v >= 1024 && i < 3) {
+    v /= 1024;
+    i++;
+  }
+  return [NSString
+      stringWithFormat:i ? @"%.1f %@" : @"%.0f %@", v, [u objectAtIndex:i]];
+}
+@interface MaintenanceView : NSView {
+  Workspace *controller;
+}
+- (void)setController:(Workspace *)owner;
 @end
 @implementation MaintenanceView
--(void)setController:(Workspace*)o{controller=o;}
--(void)setFrameSize:(NSSize)s{[super setFrameSize:s];[controller layout];}
+- (void)setController:(Workspace *)o {
+  controller = o;
+}
+- (void)setFrameSize:(NSSize)s {
+  [super setFrameSize:s];
+  [controller layout];
+}
 @end
 @implementation Workspace
--(id)initWithOwner:(id<WorkspaceOwner>)delegate{if((self=[super init])){if(!RootPath)RootPath=[[NSHomeDirectory()stringByAppendingPathComponent:@"Servers"]copy];owner=delegate;operations=[NSOperationQueue new];[operations setMaxConcurrentOperationCount:1];rows=[NSArray new];publications=[NSArray new];[self build];}return self;}
--(NSButton*)button:(NSString*)title tag:(NSInteger)tag parent:(NSView*)v{NSButton*b=[[[NSButton alloc]initWithFrame:NSZeroRect]autorelease];[b setTitle:title];[b setBezelStyle:NSRoundedBezelStyle];[b setTag:tag];[b setTarget:self];[b setAction:@selector(tool:)];[v addSubview:b];return b;}
--(NSView*)view{return content;}
--(void)build{
- MaintenanceView*v=[[MaintenanceView alloc]initWithFrame:NSMakeRect(0,0,869,740)];content=v;[v setController:self];[content setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
- heading=WText(@"Выберите службу",22);[[heading cell]setWraps:YES];[[heading cell]setScrollable:NO];[content addSubview:heading];summary=WText(@"",13);[content addSubview:summary];resources=WText(@"CPU — · Память — · Время работы —",14);[resources setFont:[NSFont boldSystemFontOfSize:14]];[resources setToolTip:@"CPU: 100% — одно ядро. Память: RSS процесса.\nИстория собирается и при закрытом окне."];[content addSubview:resources];
- runButton=[self button:@"Запустить"tag:10 parent:content];[self button:@"Перезапустить"tag:11 parent:content];autoButton=[self button:@"Запускать при включении Mac"tag:12 parent:content];[autoButton setButtonType:NSSwitchButton];[autoButton setToolTip:@"Настройка следующего включения Mac.\nТекущий процесс продолжает работу."];
- tabs=[[[NSSegmentedControl alloc]initWithFrame:NSZeroRect]autorelease];[tabs setSegmentCount:3];[tabs setSegmentStyle:NSSegmentStyleRounded];NSArray*names=[NSArray arrayWithObjects:@"Обзор",@"Копии",@"Журналы",nil];for(int i=0;i<3;i++){[tabs setLabel:[names objectAtIndex:i]forSegment:i];[tabs setWidth:110 forSegment:i];}[tabs setSelectedSegment:0];[tabs setTarget:self];[tabs setAction:@selector(selectTab:)];[content addSubview:tabs];
- period=[[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO]autorelease];[period addItemsWithTitles:[NSArray arrayWithObjects:@"Последний час",@"Последние сутки",@"Последние 7 дней",@"Последние 30 дней",nil]];[period selectItemAtIndex:0];[period setTarget:self];[period setAction:@selector(periodChanged:)];[content addSubview:period];
- page=[[[NSView alloc]initWithFrame:NSZeroRect]autorelease];[content addSubview:page];feedback=WText(@"",11);[content addSubview:feedback];[self rebuild];[NSTimer scheduledTimerWithTimeInterval:5 target:self selector:@selector(tick:)userInfo:nil repeats:YES];
+- (id)initWithOwner:(id<WorkspaceOwner>)delegate {
+  if ((self = [super init])) {
+    if (!RootPath)
+      RootPath =
+          [[NSHomeDirectory() stringByAppendingPathComponent:@"Servers"] copy];
+    owner = delegate;
+    operations = [NSOperationQueue new];
+    [operations setMaxConcurrentOperationCount:1];
+    rows = [NSArray new];
+    publications = [NSArray new];
+    [self build];
+  }
+  return self;
 }
--(void)selectService{NSString*next=[[owner workspaceSelection]objectForKey:@"label"];if([label isEqual:next]){[self updateHeader];return;}[label release];label=[next copy];revision++;[self updateHeader];[self rebuild];}
--(void)updateHeader{
- NSDictionary*s=[owner workspaceSelection];BOOL running=[[s objectForKey:@"pid"]intValue]>0;BOOL scheduled=[[s objectForKey:@"scheduled"]boolValue];BOOL protected=[[s objectForKey:@"label"]isEqual:@"home.artemlab.cooling"]||[[s objectForKey:@"label"]isEqual:@"home.artemlab.fail2ban"];
- [heading setStringValue:[s objectForKey:@"display_name"]?:@"Выберите службу"];
- [summary setStringValue:running?@"Процесс запущен":(scheduled&&[[s objectForKey:@"loaded"]boolValue]?@"Ожидает автоматической проверки":@"Остановлена")];[summary setTextColor:running?[NSColor colorWithCalibratedRed:.15 green:.43 blue:.25 alpha:1]:[NSColor controlTextColor]];
- [runButton setTitle:running||scheduled&&[[s objectForKey:@"loaded"]boolValue]?@"Остановить":@"Запустить"];BOOL backupScheduler=[[s objectForKey:@"label"]isEqual:@"home.artemlab.personal-apps-backup"];[runButton setEnabled:s!=nil&&!backupScheduler];for(NSView*v in[content subviews])if([v isKindOfClass:[NSButton class]]&&[(NSButton*)v tag]==11)[(NSButton*)v setEnabled:s!=nil&&!backupScheduler];[resources setStringValue:[NSString stringWithFormat:@"CPU %@%%     Память %@     Работает %@     PID %@",[s objectForKey:@"cpu"]?:@"—",WBytes([[s objectForKey:@"rss_kib"]unsignedLongLongValue]*1024),[[s objectForKey:@"uptime"]length]?[s objectForKey:@"uptime"]:@"—",[s objectForKey:@"pid"]?:@"—"]];[autoButton setState:[[s objectForKey:@"enabled"]boolValue]?NSOnState:NSOffState];[autoButton setHidden:scheduled||protected];[self layout];
+- (NSButton *)button:(NSString *)title tag:(NSInteger)tag parent:(NSView *)v {
+  NSButton *b = [[[NSButton alloc] initWithFrame:NSZeroRect] autorelease];
+  [b setTitle:title];
+  [b setBezelStyle:NSRoundedBezelStyle];
+  [b setTag:tag];
+  [b setTarget:self];
+  [b setAction:@selector(tool:)];
+  [v addSubview:b];
+  return b;
 }
--(void)selectTab:(id)sender{revision++;[self rebuild];}
--(void)periodChanged:(id)sender{revision++;[self reload:nil];}
--(NSTextView*)reader{
- textScroll=[[[NSScrollView alloc]initWithFrame:NSZeroRect]autorelease];[textScroll setBorderType:NSBezelBorder];[textScroll setHasVerticalScroller:YES];NSTextView*v=[[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,500,500)]autorelease];[v setEditable:NO];[v setRichText:NO];[v setFont:[NSFont userFixedPitchFontOfSize:11]];[v setTextContainerInset:NSMakeSize(12,12)];[v setHorizontallyResizable:NO];[v setAutoresizingMask:NSViewWidthSizable];[[v textContainer]setWidthTracksTextView:YES];[textScroll setDocumentView:v];[page addSubview:textScroll];return v;
+- (NSView *)view {
+  return content;
 }
--(void)rebuild{
- for(NSView*v in[[[page subviews]copy]autorelease])[v removeFromSuperview];connection=nil;metrics=nil;chart=nil;cpuChart=nil;ramChart=nil;list=nil;listScroll=nil;text=nil;textScroll=nil;search=nil;logFilter=nil;connectButton=nil;openButton=nil;detailsButton=nil;backupInfo=nil;[lastBackup release];lastBackup=nil;[rows release];rows=[NSArray new];[publications release];publications=[NSArray new];BOOL copies=[label isEqual:@"home.artemlab.voice-journal"]||[label isEqual:@"home.artemlab.task-tracker"]||[label isEqual:@"home.artemlab.repovault"]||[label hasPrefix:@"home.artemlab.user."];[tabs setEnabled:copies forSegment:1];[tabs setToolTip:copies?nil:@"Для этой службы отдельные резервные копии не настраиваются"];if(!copies&&[tabs selectedSegment]==1)[tabs setSelectedSegment:0];NSInteger tab=[tabs selectedSegment];[period setHidden:tab==1];
- if(tab==0){[self button:@"Переименовать…"tag:25 parent:page];connection=WText(@"Проверяем локальный сервер и соединение…",13);[page addSubview:connection];metrics=WText(@"",12);[page addSubview:metrics];connectButton=[self button:@"Подключить адрес"tag:20 parent:page];openButton=[self button:@"Открыть адрес"tag:21 parent:page];[self button:@"Настройки туннеля…"tag:22 parent:page];chart=[[[FlowChart alloc]initWithFrame:NSZeroRect]autorelease];[page addSubview:chart];cpuChart=[[[FlowChart alloc]initWithFrame:NSZeroRect]autorelease];ramChart=[[[FlowChart alloc]initWithFrame:NSZeroRect]autorelease];[cpuChart setResourceMode];[ramChart setResourceMode];[page addSubview:cpuChart];[page addSubview:ramChart];detailsButton=[self button:@"▸ Технические сведения"tag:23 parent:page];backupInfo=WText(@"",11);[page addSubview:backupInfo];if([[[owner workspaceSelection]objectForKey:@"custom"]boolValue])[self button:@"Настройки службы…"tag:24 parent:page];}
- else if(tab==1){backupInfo=WText(@"Читаем сведения о копиях…",12);[page addSubview:backupInfo];[self button:@"Создать сейчас"tag:30 parent:page];[self button:@"Настройки…"tag:31 parent:page];[self button:@"Проверить"tag:32 parent:page];[self button:@"Восстановить…"tag:33 parent:page];
- listScroll=[[[NSScrollView alloc]initWithFrame:NSZeroRect]autorelease];[listScroll setHasVerticalScroller:YES];[listScroll setHasHorizontalScroller:NO];[listScroll setBorderType:NSBezelBorder];list=[[[NSTableView alloc]initWithFrame:NSZeroRect]autorelease];NSArray*cols=[NSArray arrayWithObjects:[NSArray arrayWithObjects:@"title",@"Дата копии",nil],[NSArray arrayWithObjects:@"status",@"Состояние",nil],[NSArray arrayWithObjects:@"size",@"Размер",nil],nil];for(NSArray*item in cols){NSTableColumn*c=[[[NSTableColumn alloc]initWithIdentifier:[item objectAtIndex:0]]autorelease];[[c headerCell]setStringValue:[item objectAtIndex:1]];[c setEditable:NO];[c setWidth:[[item objectAtIndex:0]isEqual:@"size"]?120:245];[list addTableColumn:c];}[list setColumnAutoresizingStyle:NSTableViewUniformColumnAutoresizingStyle];[list setRowHeight:28];[list setDataSource:self];[list setDelegate:self];[listScroll setDocumentView:list];[page addSubview:listScroll];}
- else{search=[[[NSSearchField alloc]initWithFrame:NSZeroRect]autorelease];[[search cell]setPlaceholderString:@"Найти в сообщениях"];[search setDelegate:self];[page addSubview:search];logFilter=[[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO]autorelease];[logFilter addItemsWithTitles:[NSArray arrayWithObjects:@"Все сообщения",@"Ошибки и предупреждения",nil]];[logFilter setTarget:self];[logFilter setAction:@selector(periodChanged:)];[page addSubview:logFilter];text=[self reader];}
+- (void)build {
+  MaintenanceView *v =
+      [[MaintenanceView alloc] initWithFrame:NSMakeRect(0, 0, 869, 740)];
+  content = v;
+  [v setController:self];
+  [content setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+  heading = WText(@"Выберите службу", 22);
+  [[heading cell] setWraps:YES];
+  [[heading cell] setScrollable:NO];
+  [content addSubview:heading];
+  summary = WText(@"", 13);
+  [content addSubview:summary];
+  resources = WText(@"CPU — · Память — · Время работы —", 14);
+  [resources setFont:[NSFont boldSystemFontOfSize:14]];
+  [resources setToolTip:@"CPU: 100% — одно ядро. Память: RSS "
+                        @"процесса.\nИстория собирается и при закрытом окне."];
+  [content addSubview:resources];
+  runButton = [self button:@"Запустить" tag:10 parent:content];
+  [self button:@"Перезапустить" tag:11 parent:content];
+  autoButton = [self button:@"Запускать при включении Mac"
+                        tag:12
+                     parent:content];
+  [autoButton setButtonType:NSSwitchButton];
+  [autoButton setToolTip:@"Настройка следующего включения Mac.\nТекущий "
+                         @"процесс продолжает работу."];
+  tunnelAutoButton = [self button:@"Подключать туннель при включении Mac"
+                              tag:26
+                           parent:content];
+  [tunnelAutoButton setButtonType:NSSwitchButton];
+  [tunnelAutoButton setHidden:YES];
+  tabs = [[[NSSegmentedControl alloc] initWithFrame:NSZeroRect] autorelease];
+  [tabs setSegmentCount:3];
+  [tabs setSegmentStyle:NSSegmentStyleRounded];
+  NSArray *names =
+      [NSArray arrayWithObjects:@"Обзор", @"Копии", @"Журналы", nil];
+  for (int i = 0; i < 3; i++) {
+    [tabs setLabel:[names objectAtIndex:i] forSegment:i];
+    [tabs setWidth:110 forSegment:i];
+  }
+  [tabs setSelectedSegment:0];
+  [tabs setTarget:self];
+  [tabs setAction:@selector(selectTab:)];
+  [content addSubview:tabs];
+  period = [[[NSPopUpButton alloc] initWithFrame:NSZeroRect
+                                       pullsDown:NO] autorelease];
+  [period
+      addItemsWithTitles:[NSArray arrayWithObjects:@"Последний час",
+                                                   @"Последние сутки",
+                                                   @"Последние 7 дней",
+                                                   @"Последние 30 дней", nil]];
+  [period selectItemAtIndex:0];
+  [period setTarget:self];
+  [period setAction:@selector(periodChanged:)];
+  [content addSubview:period];
+  page = [[[NSView alloc] initWithFrame:NSZeroRect] autorelease];
+  [content addSubview:page];
+  feedback = WText(@"", 11);
+  [content addSubview:feedback];
+  [self rebuild];
+  [NSTimer scheduledTimerWithTimeInterval:5
+                                   target:self
+                                 selector:@selector(tick:)
+                                 userInfo:nil
+                                  repeats:YES];
+}
+- (void)selectService {
+  NSString *next = [[owner workspaceSelection] objectForKey:@"label"];
+  if ([label isEqual:next]) {
+    [self updateHeader];
+    return;
+  }
+  [label release];
+  label = [next copy];
+  revision++;
+  [tunnelAutoButton setHidden:YES];
+  [self updateHeader];
+  [self rebuild];
+}
+- (void)updateHeader {
+  NSDictionary *s = [owner workspaceSelection];
+  BOOL running = [[s objectForKey:@"pid"] intValue] > 0;
+  BOOL scheduled = [[s objectForKey:@"scheduled"] boolValue];
+  BOOL protected =
+      [[s objectForKey:@"label"] isEqual:@"home.artemlab.cooling"] ||
+      [[s objectForKey:@"label"] isEqual:@"home.artemlab.fail2ban"] || [[s objectForKey:@"label"] isEqual:@"home.artemlab.tunnel-agent"];
+  [heading
+      setStringValue:[s objectForKey:@"display_name"] ?: @"Выберите службу"];
+  [summary setStringValue:running ? @"Процесс запущен"
+                                  : (scheduled && [[s objectForKey:@"loaded"]
+                                                      boolValue]
+                                         ? @"Ожидает автоматической проверки"
+                                         : @"Остановлена")];
+  [summary setTextColor:running ? [NSColor colorWithCalibratedRed:.15
+                                                            green:.43
+                                                             blue:.25
+                                                            alpha:1]
+                                : [NSColor controlTextColor]];
+  [runButton
+      setTitle:running || scheduled && [[s objectForKey:@"loaded"] boolValue]
+                   ? @"Остановить"
+                   : @"Запустить"];
+  BOOL backupScheduler =
+      [[s objectForKey:@"label"] isEqual:@"home.artemlab.personal-apps-backup"];
+  [runButton setEnabled:s != nil && !backupScheduler];
+  for (NSView *v in [content subviews])
+    if ([v isKindOfClass:[NSButton class]] && [(NSButton *)v tag] == 11)
+      [(NSButton *)v setEnabled:s != nil && !backupScheduler];
+  [resources
+      setStringValue:[NSString
+                         stringWithFormat:@"CPU %@%%     Память %@     "
+                                          @"Работает %@     PID %@",
+                                          [s objectForKey:@"cpu"] ?: @"—",
+                                          WBytes([[s objectForKey:@"rss_kib"]
+                                                     unsignedLongLongValue] *
+                                                 1024),
+                                          [[s objectForKey:@"uptime"] length]
+                                              ? [s objectForKey:@"uptime"]
+                                              : @"—",
+                                          [s objectForKey:@"pid"] ?: @"—"]];
+  [autoButton setState:[[s objectForKey:@"enabled"] boolValue] ? NSOnState
+                                                               : NSOffState];
+  [autoButton setHidden:scheduled || protected];
+  [self layout];
+}
+- (void)selectTab:(id)sender {
+  revision++;
+  [self rebuild];
+}
+- (void)periodChanged:(id)sender {
+  revision++;
+  [self reload:nil];
+}
+- (NSTextView *)reader {
+  textScroll = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+  [textScroll setBorderType:NSBezelBorder];
+  [textScroll setHasVerticalScroller:YES];
+  NSTextView *v = [[[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 500, 500)]
+      autorelease];
+  [v setEditable:NO];
+  [v setRichText:NO];
+  [v setFont:[NSFont userFixedPitchFontOfSize:11]];
+  [v setTextContainerInset:NSMakeSize(12, 12)];
+  [v setHorizontallyResizable:NO];
+  [v setAutoresizingMask:NSViewWidthSizable];
+  [[v textContainer] setWidthTracksTextView:YES];
+  [textScroll setDocumentView:v];
+  [page addSubview:textScroll];
+  return v;
+}
+- (void)rebuild {
+  for (NSView *v in [[[page subviews] copy] autorelease])
+    [v removeFromSuperview];
+  connection = nil;
+  metrics = nil;
+  chart = nil;
+  cpuChart = nil;
+  ramChart = nil;
+  list = nil;
+  listScroll = nil;
+  text = nil;
+  textScroll = nil;
+  search = nil;
+  logFilter = nil;
+  connectButton = nil;
+  openButton = nil;
+  detailsButton = nil;
+  backupInfo = nil;
+  [lastBackup release];
+  lastBackup = nil;
+  [rows release];
+  rows = [NSArray new];
+  [publications release];
+  publications = [NSArray new];
+  BOOL copies = [label isEqual:@"home.artemlab.voice-journal"] ||
+                [label isEqual:@"home.artemlab.task-tracker"] ||
+                [label isEqual:@"home.artemlab.repovault"] ||
+                [label hasPrefix:@"home.artemlab.user."];
+  [tabs setEnabled:copies forSegment:1];
+  [tabs
+      setToolTip:
+          copies
+              ? nil
+              : @"Для этой службы отдельные резервные копии не настраиваются"];
+  if (!copies && [tabs selectedSegment] == 1)
+    [tabs setSelectedSegment:0];
+  NSInteger tab = [tabs selectedSegment];
+  [period setHidden:tab == 1];
+  if (tab == 0) {
+    [self button:@"Переименовать…" tag:25 parent:page];
+    connection = WText(@"Проверяем локальный сервер и соединение…", 13);
+    [page addSubview:connection];
+    metrics = WText(@"", 12);
+    [page addSubview:metrics];
+    connectButton = [self button:@"Подключить адрес" tag:20 parent:page];
+    openButton = [self button:@"Открыть адрес" tag:21 parent:page];
+    [self button:@"Настройки туннеля…" tag:22 parent:page];
+    chart = [[[FlowChart alloc] initWithFrame:NSZeroRect] autorelease];
+    [page addSubview:chart];
+    cpuChart = [[[FlowChart alloc] initWithFrame:NSZeroRect] autorelease];
+    ramChart = [[[FlowChart alloc] initWithFrame:NSZeroRect] autorelease];
+    [cpuChart setResourceMode];
+    [ramChart setResourceMode];
+    [page addSubview:cpuChart];
+    [page addSubview:ramChart];
+    detailsButton = [self button:@"▸ Технические сведения" tag:23 parent:page];
+    backupInfo = WText(@"", 11);
+    [page addSubview:backupInfo];
+    if ([[[owner workspaceSelection] objectForKey:@"custom"] boolValue])
+      [self button:@"Настройки службы…" tag:24 parent:page];
+  } else if (tab == 1) {
+    backupInfo = WText(@"Читаем сведения о копиях…", 12);
+    [page addSubview:backupInfo];
+    [self button:@"Создать сейчас" tag:30 parent:page];
+    [self button:@"Настройки…" tag:31 parent:page];
+    [self button:@"Проверить" tag:32 parent:page];
+    [self button:@"Восстановить…" tag:33 parent:page];
+    listScroll = [[[NSScrollView alloc] initWithFrame:NSZeroRect] autorelease];
+    [listScroll setHasVerticalScroller:YES];
+    [listScroll setHasHorizontalScroller:NO];
+    [listScroll setBorderType:NSBezelBorder];
+    list = [[[NSTableView alloc] initWithFrame:NSZeroRect] autorelease];
+    NSArray *cols = [NSArray
+        arrayWithObjects:[NSArray
+                             arrayWithObjects:@"title", @"Дата копии", nil],
+                         [NSArray
+                             arrayWithObjects:@"status", @"Состояние", nil],
+                         [NSArray arrayWithObjects:@"size", @"Размер", nil],
+                         nil];
+    for (NSArray *item in cols) {
+      NSTableColumn *c = [[[NSTableColumn alloc]
+          initWithIdentifier:[item objectAtIndex:0]] autorelease];
+      [[c headerCell] setStringValue:[item objectAtIndex:1]];
+      [c setEditable:NO];
+      [c setWidth:[[item objectAtIndex:0] isEqual:@"size"] ? 120 : 245];
+      [list addTableColumn:c];
+    }
+    [list setColumnAutoresizingStyle:NSTableViewUniformColumnAutoresizingStyle];
+    [list setRowHeight:28];
+    [list setDataSource:self];
+    [list setDelegate:self];
+    [listScroll setDocumentView:list];
+    [page addSubview:listScroll];
+  } else {
+    search = [[[NSSearchField alloc] initWithFrame:NSZeroRect] autorelease];
+    [[search cell] setPlaceholderString:@"Найти в сообщениях"];
+    [search setDelegate:self];
+    [page addSubview:search];
+    logFilter = [[[NSPopUpButton alloc] initWithFrame:NSZeroRect
+                                            pullsDown:NO] autorelease];
+    [logFilter
+        addItemsWithTitles:[NSArray arrayWithObjects:@"Все сообщения",
+                                                     @"Ошибки и предупреждения",
+                                                     nil]];
+    [logFilter setTarget:self];
+    [logFilter setAction:@selector(periodChanged:)];
+    [page addSubview:logFilter];
+    text = [self reader];
+  }
 
- [self layout];if(tab==1)for(int tag=30;tag<=33;tag++)[[self toolButton:tag]setEnabled:NO];[self reload:nil];
+  [self layout];
+  if (tab == 1)
+    for (int tag = 30; tag <= 33; tag++)
+      [[self toolButton:tag] setEnabled:NO];
+  [self reload:nil];
 }
--(NSButton*)toolButton:(NSInteger)tag{for(NSView*v in[page subviews])if([v isKindOfClass:[NSButton class]]&&[(NSButton*)v tag]==tag)return(NSButton*)v;return nil;}
--(void)layout {
- if(!content)return;[content setNeedsDisplay:YES];[resources setNeedsDisplay:YES];
- CGFloat w=[content bounds].size.width,h=[content bounds].size.height,pw=w-40;
- CGFloat extra=[[heading stringValue]sizeWithAttributes:[NSDictionary dictionaryWithObject:[NSFont systemFontOfSize:22]forKey:NSFontAttributeName]].width>pw?26:0;
- CGFloat top=h-extra+6,ph=top-218;
- [heading setFrame:NSMakeRect(20,top-45,pw,29+extra)];
- [summary setFrame:NSMakeRect(21,top-70,pw,21)];
- [resources setFrame:NSMakeRect(21,top-96,pw,23)];
- [runButton setFrame:NSMakeRect(16,top-135,122,32)];
- for(NSView*v in[content subviews])if([v isKindOfClass:[NSButton class]]&&[(NSButton*)v tag]==11)[v setFrame:NSMakeRect(142,top-135,154,32)];
- [autoButton setFrame:NSMakeRect(309,top-132,w-329,26)];
- [tabs setFrame:NSMakeRect(18,top-179,350,32)];
- [period setFrame:NSMakeRect(w-225,top-179,205,30)];
- [page setFrame:NSMakeRect(20,27,pw,ph)];
- [feedback setFrame:NSMakeRect(20,3,pw,20)];
- NSInteger tab=[tabs selectedSegment];
- if(tab==0){
-  CGFloat graphHeight=MAX(120,MIN(220,ph*.34)),half=(pw-16)/2;
-  [cpuChart setFrame:NSMakeRect(0,ph-graphHeight,half,graphHeight)];
-  [ramChart setFrame:NSMakeRect(half+16,ph-graphHeight,half,graphHeight)];
-  CGFloat connectionTop=ph-graphHeight-9;
-  [connection setFrame:NSMakeRect(0,connectionTop-77,pw,77)];
-  [[self toolButton:20]setFrame:NSMakeRect(-4,connectionTop-111,164,32)];
-  [[self toolButton:21]setFrame:NSMakeRect(162,connectionTop-111,145,32)];
-  [[self toolButton:22]setFrame:NSMakeRect(309,connectionTop-111,198,32)];
-  [metrics setFrame:NSMakeRect(0,connectionTop-141,pw,25)];
-  CGFloat bottom=34;
-  [chart setFrame:NSMakeRect(0,bottom,pw,MAX(100,connectionTop-147-bottom))];
-  [detailsButton setHidden:YES];[backupInfo setHidden:YES];
-  [[self toolButton:25]setFrame:NSMakeRect(-4,0,180,30)];
-  [[self toolButton:24]setFrame:NSMakeRect(pw-197,0,197,30)];
- }else if(tab==1){
-  [backupInfo setFrame:NSMakeRect(0,ph-76,pw,72)];
-  [listScroll setFrame:NSMakeRect(0,49,pw,MAX(100,ph-133))];
-  CGFloat tableWidth=MAX(300,[[listScroll contentView]bounds].size.width-6);CGFloat widths[]={tableWidth*.43,tableWidth*.36,tableWidth*.21};int i=0;
-  for(NSTableColumn*c in[list tableColumns]){[c setMinWidth:60];[c setWidth:widths[i++]];}
-  CGFloat x=-4;int tags[]={30,31,32,33};CGFloat sizes[]={148,120,120,158};
-  for(int j=0;j<4;j++){[[self toolButton:tags[j]]setFrame:NSMakeRect(x,3,sizes[j],32)];x+=sizes[j]+8;}
- }else{
-  [search setFrame:NSMakeRect(0,ph-31,MAX(200,pw-250),28)];
-  [logFilter setFrame:NSMakeRect(pw-242,ph-33,242,30)];
-  [textScroll setFrame:NSMakeRect(0,0,pw,ph-43)];
- }
+- (NSButton *)toolButton:(NSInteger)tag {
+  for (NSView *v in [page subviews])
+    if ([v isKindOfClass:[NSButton class]] && [(NSButton *)v tag] == tag)
+      return (NSButton *)v;
+  return nil;
 }
--(void)tick:(id)sender{if(![[content window]isVisible]||[content isHiddenOrHasHiddenAncestor]||settings||busy||mutation)return;if([tabs selectedSegment]!=1)[self reload:nil];}
--(NSDictionary*)params{NSArray*hours=[NSArray arrayWithObjects:[NSNumber numberWithInt:1],[NSNumber numberWithInt:24],[NSNumber numberWithInt:168],[NSNumber numberWithInt:720],nil];NSMutableDictionary*p=[NSMutableDictionary dictionaryWithObject:[hours objectAtIndex:[period indexOfSelectedItem]]forKey:@"hours"];if(search)[p setObject:[search stringValue]forKey:@"search"];if(logFilter)[p setObject:[NSNumber numberWithBool:[logFilter indexOfSelectedItem]==1]forKey:@"errors"];return p;}
--(void)controlTextDidChange:(NSNotification*)n{if([n object]!=search)return;[searchTimer invalidate];[searchTimer release];searchTimer=[[NSTimer scheduledTimerWithTimeInterval:.35 target:self selector:@selector(periodChanged:)userInfo:nil repeats:NO]retain];}
--(void)reload:(id)sender{if(!label||mutation)return;if(busy)return;NSString*action=[[NSArray arrayWithObjects:@"overview",@"backups",@"logs",nil]objectAtIndex:[tabs selectedSegment]];[self request:action params:[self params]mutating:NO];}
--(void)request:(NSString*)action params:(NSDictionary*)params mutating:(BOOL)mutating{if(mutating&&mutation)return;if(mutating)mutation=YES;else busy=YES;NSDictionary*job=[NSDictionary dictionaryWithObjectsAndKeys:action,@"action",params?:[NSDictionary dictionary],@"params",label?:@"",@"label",[NSNumber numberWithUnsignedInteger:revision],@"revision",[NSNumber numberWithBool:mutating],@"mutating",nil];if(mutating)[feedback setStringValue:@"Выполняется… Остальные разделы доступны."];NSInvocationOperation*op=[[[NSInvocationOperation alloc]initWithTarget:self selector:@selector(perform:)object:job]autorelease];[operations addOperation:op];}
--(void)perform:(NSDictionary*)job{NSAutoreleasePool*pool=[NSAutoreleasePool new];NSDictionary*result=nil;NSString*action=[job objectForKey:@"action"];@try{
- if([action isEqual:@"connect"])result=DeskSendControl([job objectForKey:@"params"]);
- else{NSTask*t=[[[NSTask alloc]init]autorelease];NSPipe*out=[NSPipe pipe];[t setStandardOutput:out];[t setStandardError:[NSFileHandle fileHandleWithNullDevice]];
- if([action isEqual:@"restore"]){NSDictionary*p=[job objectForKey:@"params"];NSString*source=[NSString stringWithFormat:@"do shell script \"/usr/local/libexec/artemlab-services restore %@ %@\" with administrator privileges",[p objectForKey:@"app"],[p objectForKey:@"snapshot"]];[t setLaunchPath:@"/usr/bin/osascript"];[t setArguments:[NSArray arrayWithObjects:@"-e",source,nil]];[t launch];[[out fileHandleForReading]readDataToEndOfFile];[t waitUntilExit];result=[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:[t terminationStatus]==0],@"ok",[t terminationStatus]==0?@"Восстановлено. Предварительная копия сохранена.":@"Восстановление не выполнено. Проверьте состояние службы.",@"message",nil];}
- else{NSPipe*input=[NSPipe pipe];[t setStandardInput:input];[t setLaunchPath:@"/opt/local/bin/python3.12"];[t setArguments:[NSArray arrayWithObjects:@"-I",@"-B",[RootPath stringByAppendingPathComponent:@"Tools/maintenance.py"],action,[job objectForKey:@"label"],nil]];NSString*err=nil;NSData*raw=[NSPropertyListSerialization dataFromPropertyList:[job objectForKey:@"params"]format:NSPropertyListBinaryFormat_v1_0 errorDescription:&err];[t launch];[[input fileHandleForWriting]writeData:raw];[[input fileHandleForWriting]closeFile];NSData*d=[[out fileHandleForReading]readDataToEndOfFile];NSPropertyListFormat fmt;result=[NSPropertyListSerialization propertyListFromData:d mutabilityOption:NSPropertyListImmutable format:&fmt errorDescription:&err];}}
- }@catch(NSException*e){}NSMutableDictionary*packet=[NSMutableDictionary dictionaryWithDictionary:job];[packet setObject:result?:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",@"Не удалось выполнить операцию.",@"error",nil]forKey:@"result"];[self performSelectorOnMainThread:@selector(finished:)withObject:packet waitUntilDone:NO];[pool drain];}
--(void)finished:(NSDictionary*)packet{BOOL changed=[[packet objectForKey:@"mutating"]boolValue];if(changed)mutation=NO;else busy=NO;if([[packet objectForKey:@"revision"]unsignedIntegerValue]!=revision){[self reload:nil];return;}if([content isHiddenOrHasHiddenAncestor]&&[[packet objectForKey:@"action"]isEqual:@"overview"])return;NSDictionary*r=[packet objectForKey:@"result"];if(![[r objectForKey:@"ok"]boolValue]){[feedback setStringValue:[r objectForKey:@"error"]?:[r objectForKey:@"message"]?:@"Операция не выполнена"];return;}NSString*action=[packet objectForKey:@"action"];[feedback setStringValue:[r objectForKey:@"message"]?:@""];
- if([action isEqual:@"overview"]){[publications release];publications=[[r objectForKey:@"publications"]copy];NSDictionary*p=[publications count]?[publications objectAtIndex:0]:nil;BOOL live=[[p objectForKey:@"connected"]boolValue];[connection setStringValue:[NSString stringWithFormat:@"%@\n%@%@\n%@",[r objectForKey:@"health"]?:@"",[[r objectForKey:@"local_address"]length]?@"Локально: ":@"",[r objectForKey:@"local_address"]?:@"",p?[NSString stringWithFormat:@"Интернет: %@\n%@",[p objectForKey:@"date"],[p objectForKey:@"url"]]:@"Внешний адрес не настроен"]];[connectButton setTitle:p?(live?@"Отключить адрес":@"Подключить адрес"):@"Добавить туннель…"];[connectButton setEnabled:YES];[openButton setEnabled:[[p objectForKey:@"url"]length]>0];NSDictionary*t=[r objectForKey:@"traffic"];BOOL measured=[[r objectForKey:@"has_samples"]boolValue];[metrics setStringValue:measured?[NSString stringWithFormat:@"За выбранный период: %@ соед. · ↓ %@ · ↑ %@ · активно %@",[t objectForKey:@"connections"],WBytes([[t objectForKey:@"bytes_in"]unsignedLongLongValue]),WBytes([[t objectForKey:@"bytes_out"]unsignedLongLongValue]),[t objectForKey:@"active"]]:@"За выбранный период пока нет измерений трафика."];[cpuChart setRangeStart:[[r objectForKey:@"range_start"]doubleValue]end:[[r objectForKey:@"range_end"]doubleValue]];[ramChart setRangeStart:[[r objectForKey:@"range_start"]doubleValue]end:[[r objectForKey:@"range_end"]doubleValue]];[cpuChart setPoints:[r objectForKey:@"cpu_series"]bars:NO caption:@"CPU • %"];[ramChart setPoints:[r objectForKey:@"ram_series"]bars:NO caption:@"Память • МБ"];[chart setRangeStart:[[r objectForKey:@"range_start"]doubleValue]end:[[r objectForKey:@"range_end"]doubleValue]];[chart setPoints:[r objectForKey:@"series"]bars:NO caption:@"Передача через CloudPub • КБ/с"];
- [feedback setStringValue:@"История ресурсов и трафика — 30 дней. Пробелы — нет измерений."];
- BOOL networkService=[[r objectForKey:@"port"]intValue]>0;[period setHidden:NO];[chart setHidden:!networkService];[metrics setHidden:!networkService];for(int tag=20;tag<=22;tag++)[[self toolButton:tag]setHidden:!networkService];
- if(!networkService){NSString*explanation=[label isEqual:@"home.artemlab.personal-apps-backup"]?@"Проверяет необходимость копий после включения и каждый час работы Mac.\nЧастота, папка и хранение задаются в разделе «Копии» нужного приложения.":[label isEqual:@"home.artemlab.cooling"]?@"Системная служба управления вентиляторами и температурой Mac.\nДля повседневной работы дополнительные настройки не нужны.":[label isEqual:@"home.artemlab.fail2ban"]?@"Системная защита SSH от перебора паролей.\nСостояние процесса — сверху, сообщения доступны в журналах.":@"Локальный порт не задан. Состояние процесса и сообщения доступны в панели.\nПараметры запуска своей службы можно изменить в настройках.";[connection setStringValue:explanation];[feedback setStringValue:@"Системные службы работают независимо от открытого окна панели."];}
+- (void)layout {
+  if (!content)
+    return;
+  [content setNeedsDisplay:YES];
+  [resources setNeedsDisplay:YES];
+  CGFloat w = [content bounds].size.width, h = [content bounds].size.height,
+          pw = w - 40;
+  CGFloat extra =
+      [[heading stringValue]
+          sizeWithAttributes:[NSDictionary
+                                 dictionaryWithObject:[NSFont
+                                                          systemFontOfSize:22]
+                                               forKey:NSFontAttributeName]]
+                  .width > pw
+          ? 26
+          : 0;
+  CGFloat top = h - extra + 6, ph = top - 246;
+  [heading setFrame:NSMakeRect(20, top - 45, pw, 29 + extra)];
+  [summary setFrame:NSMakeRect(21, top - 70, pw, 21)];
+  [resources setFrame:NSMakeRect(21, top - 96, pw, 23)];
+  [runButton setFrame:NSMakeRect(16, top - 135, 122, 32)];
+  for (NSView *v in [content subviews])
+    if ([v isKindOfClass:[NSButton class]] && [(NSButton *)v tag] == 11)
+      [v setFrame:NSMakeRect(142, top - 135, 154, 32)];
+  [autoButton setFrame:NSMakeRect(309, top - 132, w - 329, 26)];
+  [tunnelAutoButton setFrame:NSMakeRect(20, top - 166, pw, 26)];
+  [tabs setFrame:NSMakeRect(18, top - 207, 350, 32)];
+  [period setFrame:NSMakeRect(w - 225, top - 207, 205, 30)];
+  [page setFrame:NSMakeRect(20, 27, pw, ph)];
+  [feedback setFrame:NSMakeRect(20, 3, pw, 20)];
+  NSInteger tab = [tabs selectedSegment];
+  if (tab == 0) {
+    CGFloat graphHeight = MAX(110, MIN(220, ph * .29)), half = (pw - 16) / 2;
+    [cpuChart setFrame:NSMakeRect(0, ph - graphHeight, half, graphHeight)];
+    [ramChart
+        setFrame:NSMakeRect(half + 16, ph - graphHeight, half, graphHeight)];
+    CGFloat connectionTop = ph - graphHeight - 9;
+    [connection setFrame:NSMakeRect(0, connectionTop - 77, pw, 77)];
+    [[self toolButton:20]
+        setFrame:NSMakeRect(-4, connectionTop - 111, 164, 32)];
+    [[self toolButton:21]
+        setFrame:NSMakeRect(162, connectionTop - 111, 145, 32)];
+    [[self toolButton:22]
+        setFrame:NSMakeRect(309, connectionTop - 111, 198, 32)];
+    [metrics setFrame:NSMakeRect(0, connectionTop - 141, pw, 25)];
+    CGFloat bottom = 34;
+    [chart setFrame:NSMakeRect(0, bottom, pw,
+                               MAX(100, connectionTop - 147 - bottom))];
+    [detailsButton setHidden:YES];
+    [backupInfo setHidden:YES];
+    [[self toolButton:25] setFrame:NSMakeRect(-4, 0, 180, 30)];
+    [[self toolButton:24] setFrame:NSMakeRect(pw - 197, 0, 197, 30)];
+  } else if (tab == 1) {
+    [backupInfo setFrame:NSMakeRect(0, ph - 76, pw, 72)];
+    [listScroll setFrame:NSMakeRect(0, 49, pw, MAX(100, ph - 133))];
+    CGFloat tableWidth =
+        MAX(300, [[listScroll contentView] bounds].size.width - 6);
+    CGFloat widths[] = {tableWidth * .43, tableWidth * .36, tableWidth * .21};
+    int i = 0;
+    for (NSTableColumn *c in [list tableColumns]) {
+      [c setMinWidth:60];
+      [c setWidth:widths[i++]];
+    }
+    CGFloat x = -4;
+    int tags[] = {30, 31, 32, 33};
+    CGFloat sizes[] = {148, 120, 120, 158};
+    for (int j = 0; j < 4; j++) {
+      [[self toolButton:tags[j]] setFrame:NSMakeRect(x, 3, sizes[j], 32)];
+      x += sizes[j] + 8;
+    }
+  } else {
+    [search setFrame:NSMakeRect(0, ph - 31, MAX(200, pw - 250), 28)];
+    [logFilter setFrame:NSMakeRect(pw - 242, ph - 33, 242, 30)];
+    [textScroll setFrame:NSMakeRect(0, 0, pw, ph - 43)];
+  }
 }
- else if([action isEqual:@"backups"]){[lastBackup release];lastBackup=[r copy];[rows release];rows=[[r objectForKey:@"rows"]copy];[list reloadData];if([rows count])[list selectRowIndexes:[NSIndexSet indexSetWithIndex:0]byExtendingSelection:NO];BOOL supported=[[r objectForKey:@"supported"]boolValue];for(int tag=30;tag<=33;tag++)[[self toolButton:tag]setEnabled:supported];NSDictionary*state=[r objectForKey:@"state"];NSString*last=[state objectForKey:@"success_utc"]?:@"ещё нет";[backupInfo setStringValue:supported?[NSString stringWithFormat:@"Последняя успешная копия: %@\n%@\n%@",[r objectForKey:@"success_title"]?:last,[[r objectForKey:@"policy"]objectForKey:@"destination"],[state objectForKey:@"error"]?:@"Копии баз проверяются при создании; содержимое записей здесь не открывается."]:[r objectForKey:@"message"]];[self tableViewSelectionDidChange:nil];if(!supported&&[[r objectForKey:@"manage_url"]length]){[[self toolButton:30]setTitle:@"Открыть RepoVault…"];[[self toolButton:30]setEnabled:YES];}}
- else if([action isEqual:@"logs"]){[text setString:[r objectForKey:@"text"]?:@""];}
- else if(![action isEqual:@"verify"]){[owner workspaceRefresh];[self reload:nil];}
+- (void)tick:(id)sender {
+  if (![[content window] isVisible] || [content isHiddenOrHasHiddenAncestor] ||
+      settings || busy || mutation)
+    return;
+  if ([tabs selectedSegment] != 1)
+    [self reload:nil];
 }
--(NSInteger)numberOfRowsInTableView:(NSTableView*)t{return[rows count];}
--(id)tableView:(NSTableView*)t objectValueForTableColumn:(NSTableColumn*)c row:(NSInteger)i{NSDictionary*r=[rows objectAtIndex:i];return[[c identifier]isEqual:@"size"]?WBytes([[r objectForKey:@"size"]unsignedLongLongValue]):[r objectForKey:[c identifier]];}
--(NSDictionary*)selectedRow{NSInteger i=[list selectedRow];return i>=0&&i<(NSInteger)[rows count]?[rows objectAtIndex:i]:nil;}
--(void)tableViewSelectionDidChange:(NSNotification*)n{NSDictionary*r=[self selectedRow];[[self toolButton:32]setEnabled:r!=nil&&!mutation];[[self toolButton:33]setEnabled:[[r objectForKey:@"complete"]boolValue]&&(![r objectForKey:@"restorable"]||[[r objectForKey:@"restorable"]boolValue])&&!mutation];}
--(void)tool:(NSButton*)sender{NSInteger tag=[sender tag];NSDictionary*s=[owner workspaceSelection];if(tag==10){[owner workspaceAction:[[s objectForKey:@"pid"]intValue]>0||([[s objectForKey:@"scheduled"]boolValue]&&[[s objectForKey:@"loaded"]boolValue])?1:0];return;}if(tag==11){[owner workspaceAction:2];return;}if(tag==12){[owner workspaceAction:[autoButton state]==NSOnState?30:31];return;}if(tag==24){[owner workspaceAction:10];return;}if(tag==25){[owner workspaceAction:14];return;}
- NSDictionary*p=[publications count]?[publications objectAtIndex:0]:nil;
- if(tag==20&&!p){[owner workspaceCreateTunnel];return;}if(tag==20&&p){[self request:@"connect"params:[NSDictionary dictionaryWithObjectsAndKeys:[[p objectForKey:@"connected"]boolValue]?@"stop":@"start",@"action",[p objectForKey:@"profile_id"],@"id",[p objectForKey:@"route_guid"]?:@"",@"route",nil]mutating:YES];return;}
- if(tag==21&&p){[[NSWorkspace sharedWorkspace]openURL:[NSURL URLWithString:[p objectForKey:@"url"]]];return;}if(tag==22){if(p)[owner workspaceOpenTunnels:[p objectForKey:@"route_guid"]&&[[p objectForKey:@"route_guid"]length]?[p objectForKey:@"route_guid"]:[p objectForKey:@"profile_id"]];else[owner workspaceCreateTunnel];return;}
- if(tag==23){BOOL show=![[sender title]hasPrefix:@"▾"];[sender setTitle:show?@"▾ Технические сведения":@"▸ Технические сведения"];[backupInfo setStringValue:show?[NSString stringWithFormat:@"%@\nPID %@ · RAM %@ КБ · CPU %@%% · Работает %@",[s objectForKey:@"label"],[s objectForKey:@"pid"],[s objectForKey:@"rss_kib"],[s objectForKey:@"cpu"],[s objectForKey:@"uptime"]]:@""];return;}
- if(tag==30&&[[lastBackup objectForKey:@"manage_url"]length]){[[NSWorkspace sharedWorkspace]openURL:[NSURL URLWithString:[lastBackup objectForKey:@"manage_url"]]];return;}if(tag==30){[self request:@"backup-now"params:nil mutating:YES];return;}if(tag==31){[self showSettings];return;}
- NSDictionary*r=[self selectedRow];if((tag==32||tag==33)&&!r)return;if(tag==32){[self request:@"verify"params:[NSDictionary dictionaryWithObject:[r objectForKey:@"path"]forKey:@"path"]mutating:YES];return;}
- if(tag==33){NSAlert*a=[[[NSAlert alloc]init]autorelease];[a setMessageText:@"Восстановить выбранную копию?"];[a setInformativeText:[label hasPrefix:@"home.artemlab.user."]?@"Сначала будет создана копия текущих данных. Служба ненадолго остановится, её папка данных будет целиком заменена выбранной копией. Файлы вне папки данных сохранятся.":@"Сначала будет создана копия текущих баз. Сервер ненадолго остановится, базы будут заменены и проверены. Ключи доступа и сертификаты сохранятся."];[a addButtonWithTitle:@"Восстановить"];[a addButtonWithTitle:@"Отмена"];if([a runModal]!=NSAlertFirstButtonReturn)return;NSString*app=[label hasPrefix:@"home.artemlab.user."]?[@"custom-"stringByAppendingString:[label substringFromIndex:[@"home.artemlab.user."length]]]:[label isEqual:@"home.artemlab.voice-journal"]?@"journal":@"tasks";[self request:@"restore"params:[NSDictionary dictionaryWithObjectsAndKeys:app,@"app",[r objectForKey:@"id"],@"snapshot",nil]mutating:YES];}
+- (NSDictionary *)params {
+  NSArray *hours = [NSArray arrayWithObjects:[NSNumber numberWithInt:1],
+                                             [NSNumber numberWithInt:24],
+                                             [NSNumber numberWithInt:168],
+                                             [NSNumber numberWithInt:720], nil];
+  NSMutableDictionary *p = [NSMutableDictionary
+      dictionaryWithObject:[hours objectAtIndex:[period indexOfSelectedItem]]
+                    forKey:@"hours"];
+  if (search)
+    [p setObject:[search stringValue] forKey:@"search"];
+  if (logFilter)
+    [p setObject:[NSNumber numberWithBool:[logFilter indexOfSelectedItem] == 1]
+          forKey:@"errors"];
+  return p;
 }
--(void)showSettings{
- NSDictionary*p=[lastBackup objectForKey:@"policy"];if(!p)return;settings=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,580,305)styleMask:NSTitledWindowMask backing:NSBackingStoreBuffered defer:NO];[settings setTitle:@"Резервное копирование"];NSView*v=[settings contentView];
- policyEnabled=[self button:@"Создавать копии автоматически"tag:40 parent:v];[policyEnabled setButtonType:NSSwitchButton];[policyEnabled setFrame:NSMakeRect(20,250,535,26)];[policyEnabled setState:[[p objectForKey:@"enabled"]boolValue]?NSOnState:NSOffState];
- NSTextField*l=WText(@"Частота",12);[l setFrame:NSMakeRect(20,207,140,22)];[v addSubview:l];policyInterval=[[[NSPopUpButton alloc]initWithFrame:NSMakeRect(160,203,390,28)pullsDown:NO]autorelease];[policyInterval addItemsWithTitles:[NSArray arrayWithObjects:@"Каждый час",@"Каждые 6 часов",@"Каждые 12 часов",@"Каждый день работы Mac",@"Каждые 2 дня",@"Каждую неделю",nil]];NSArray*hours=[NSArray arrayWithObjects:[NSNumber numberWithInt:1],[NSNumber numberWithInt:6],[NSNumber numberWithInt:12],[NSNumber numberWithInt:24],[NSNumber numberWithInt:48],[NSNumber numberWithInt:168],nil];[policyInterval selectItemAtIndex:[hours indexOfObject:[p objectForKey:@"interval_hours"]]];[v addSubview:policyInterval];
- l=WText(@"Хранение",12);[l setFrame:NSMakeRect(20,165,140,22)];[v addSubview:l];policyRetention=[[[NSPopUpButton alloc]initWithFrame:NSMakeRect(160,161,390,28)pullsDown:NO]autorelease];[policyRetention addItemsWithTitles:[NSArray arrayWithObjects:@"Все копии — без удаления",@"7 дней",@"30 дней",@"90 дней",@"1 год",nil]];NSArray*days=[NSArray arrayWithObjects:[NSNumber numberWithInt:0],[NSNumber numberWithInt:7],[NSNumber numberWithInt:30],[NSNumber numberWithInt:90],[NSNumber numberWithInt:365],nil];[policyRetention selectItemAtIndex:[days indexOfObject:[p objectForKey:@"retention_days"]]];[v addSubview:policyRetention];
- policyPath=WText([p objectForKey:@"destination"],11);[policyPath setFrame:NSMakeRect(20,111,420,40)];[v addSubview:policyPath];NSButton*choose=[self button:@"Выбрать…"tag:41 parent:v];[choose setFrame:NSMakeRect(442,116,115,30)];
- l=WText(@"Пропущенные копии создаются после включения.\nУдаление старых копий — только после успешной новой копии.",11);[l setFrame:NSMakeRect(20,57,535,42)];[v addSubview:l];NSButton*cancel=[self button:@"Отмена"tag:42 parent:v];[cancel setFrame:NSMakeRect(300,13,116,32)];[cancel setKeyEquivalent:[NSString stringWithFormat:@"%C",(unichar)27]];NSButton*save=[self button:@"Сохранить"tag:43 parent:v];[save setFrame:NSMakeRect(424,13,132,32)];[save setKeyEquivalent:@"\r"];
- for(NSView*sub in[v subviews])if([sub isKindOfClass:[NSButton class]]){[(NSButton*)sub setTarget:self];[(NSButton*)sub setAction:@selector(settingsTool:)];}
- [NSApp beginSheet:settings modalForWindow:[content window]modalDelegate:nil didEndSelector:NULL contextInfo:NULL];[NSApp runModalForWindow:settings];[NSApp endSheet:settings];[settings orderOut:nil];[settings release];settings=nil;
+- (void)controlTextDidChange:(NSNotification *)n {
+  if ([n object] != search)
+    return;
+  [searchTimer invalidate];
+  [searchTimer release];
+  searchTimer =
+      [[NSTimer scheduledTimerWithTimeInterval:.35
+                                        target:self
+                                      selector:@selector(periodChanged:)
+                                      userInfo:nil
+                                       repeats:NO] retain];
 }
--(void)settingsTool:(NSButton*)b{NSInteger tag=[b tag];if(tag==41){NSOpenPanel*p=[NSOpenPanel openPanel];[p setCanChooseFiles:NO];[p setCanChooseDirectories:YES];[p setCanCreateDirectories:YES];[p setTitle:@"Папка резервных копий этой службы"];if([p runModal]==NSOKButton)[policyPath setStringValue:[p filename]];return;}if(tag==42){[NSApp stopModal];return;}if(tag!=43)return;
- NSArray*h=[NSArray arrayWithObjects:[NSNumber numberWithInt:1],[NSNumber numberWithInt:6],[NSNumber numberWithInt:12],[NSNumber numberWithInt:24],[NSNumber numberWithInt:48],[NSNumber numberWithInt:168],nil],*d=[NSArray arrayWithObjects:[NSNumber numberWithInt:0],[NSNumber numberWithInt:7],[NSNumber numberWithInt:30],[NSNumber numberWithInt:90],[NSNumber numberWithInt:365],nil];NSDictionary*p=[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:[policyEnabled state]==NSOnState],@"enabled",[h objectAtIndex:[policyInterval indexOfSelectedItem]],@"interval_hours",[d objectAtIndex:[policyRetention indexOfSelectedItem]],@"retention_days",[policyPath stringValue],@"destination",nil];[NSApp stopModal];[self request:@"backups"params:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],@"save_policy",p,@"policy",nil]mutating:YES];
+- (void)reload:(id)sender {
+  if (!label || mutation)
+    return;
+  if (busy)
+    return;
+  NSString *action =
+      [[NSArray arrayWithObjects:@"overview", @"backups", @"logs", nil]
+          objectAtIndex:[tabs selectedSegment]];
+  [self request:action params:[self params] mutating:NO];
 }
--(void)capturePreview:(NSString*)path{NSView*v=[[content window]contentView];[v display];NSBitmapImageRep*r=[v bitmapImageRepForCachingDisplayInRect:[v bounds]];[v cacheDisplayInRect:[v bounds]toBitmapImageRep:r];[[r representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]]writeToFile:path atomically:YES];chmod([path fileSystemRepresentation],0600);}
+- (void)request:(NSString *)action
+         params:(NSDictionary *)params
+       mutating:(BOOL)mutating {
+  if (mutating && mutation)
+    return;
+  if (mutating)
+    mutation = YES;
+  else
+    busy = YES;
+  NSDictionary *job = [NSDictionary
+      dictionaryWithObjectsAndKeys:action, @"action",
+                                   params ?: [NSDictionary dictionary],
+                                   @"params", label ?: @"", @"label",
+                                   [NSNumber
+                                       numberWithUnsignedInteger:revision],
+                                   @"revision",
+                                   [NSNumber numberWithBool:mutating],
+                                   @"mutating", nil];
+  if (mutating)
+    [feedback setStringValue:@"Выполняется… Остальные разделы доступны."];
+  NSInvocationOperation *op =
+      [[[NSInvocationOperation alloc] initWithTarget:self
+                                            selector:@selector(perform:)
+                                              object:job] autorelease];
+  [operations addOperation:op];
+}
+- (void)perform:(NSDictionary *)job {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSDictionary *result = nil;
+  NSString *action = [job objectForKey:@"action"];
+  @try {
+    if ([action isEqual:@"connect"] || [action isEqual:@"tunnel-policy"])
+      result = DeskSendControlWait([job objectForKey:@"params"]);
+    else {
+      NSTask *t = [[[NSTask alloc] init] autorelease];
+      NSPipe *out = [NSPipe pipe];
+      [t setStandardOutput:out];
+      [t setStandardError:[NSFileHandle fileHandleWithNullDevice]];
+      if ([action isEqual:@"restore"]) {
+        NSDictionary *p = [job objectForKey:@"params"];
+        NSString *source = [NSString
+            stringWithFormat:
+                @"do shell script \"/usr/local/libexec/artemlab-services "
+                @"restore %@ %@\" with administrator privileges",
+                [p objectForKey:@"app"], [p objectForKey:@"snapshot"]];
+        [t setLaunchPath:@"/usr/bin/osascript"];
+        [t setArguments:[NSArray arrayWithObjects:@"-e", source, nil]];
+        [t launch];
+        [[out fileHandleForReading] readDataToEndOfFile];
+        [t waitUntilExit];
+        result = [NSDictionary
+            dictionaryWithObjectsAndKeys:
+                [NSNumber numberWithBool:[t terminationStatus] == 0], @"ok",
+                [t terminationStatus] == 0
+                    ? @"Восстановлено. Предварительная копия сохранена."
+                    : @"Восстановление не выполнено. Проверьте состояние "
+                      @"службы.",
+                @"message", nil];
+      } else {
+        NSPipe *input = [NSPipe pipe];
+        [t setStandardInput:input];
+        [t setLaunchPath:@"/opt/local/bin/python3.12"];
+        [t setArguments:[NSArray
+                            arrayWithObjects:@"-I", @"-B",
+                                             [RootPath
+                                                 stringByAppendingPathComponent:
+                                                     @"Tools/maintenance.py"],
+                                             action,
+                                             [job objectForKey:@"label"], nil]];
+        NSString *err = nil;
+        NSData *raw = [NSPropertyListSerialization
+            dataFromPropertyList:[job objectForKey:@"params"]
+                          format:NSPropertyListBinaryFormat_v1_0
+                errorDescription:&err];
+        [t launch];
+        [[input fileHandleForWriting] writeData:raw];
+        [[input fileHandleForWriting] closeFile];
+        NSData *d = [[out fileHandleForReading] readDataToEndOfFile];
+        NSPropertyListFormat fmt;
+        result = [NSPropertyListSerialization
+            propertyListFromData:d
+                mutabilityOption:NSPropertyListImmutable
+                          format:&fmt
+                errorDescription:&err];
+      }
+    }
+  } @catch (NSException *e) {
+  }
+  NSMutableDictionary *packet =
+      [NSMutableDictionary dictionaryWithDictionary:job];
+  [packet
+      setObject:result
+                    ?: [NSDictionary dictionaryWithObjectsAndKeys:
+                                         [NSNumber numberWithBool:NO], @"ok",
+                                         @"Не удалось выполнить операцию.",
+                                         @"error", nil]
+         forKey:@"result"];
+  [self performSelectorOnMainThread:@selector(finished:)
+                         withObject:packet
+                      waitUntilDone:NO];
+  [pool drain];
+}
+- (void)finished:(NSDictionary *)packet {
+  BOOL changed = [[packet objectForKey:@"mutating"] boolValue];
+  if (changed)
+    mutation = NO;
+  else
+    busy = NO;
+  if ([[packet objectForKey:@"revision"] unsignedIntegerValue] != revision) {
+    [self reload:nil];
+    return;
+  }
+  if ([content isHiddenOrHasHiddenAncestor] &&
+      [[packet objectForKey:@"action"] isEqual:@"overview"])
+    return;
+  NSDictionary *r = [packet objectForKey:@"result"];
+  if (![[r objectForKey:@"ok"] boolValue]) {
+    [feedback setStringValue:[r objectForKey:@"error"]?:[r objectForKey:@"message"]?:@"Операция не выполнена"];
+    return;
+  }
+  NSString *action = [packet objectForKey:@"action"];
+  [feedback setStringValue:[r objectForKey:@"message"] ?: @""];
+  if ([action isEqual:@"overview"]) {
+    [publications release];
+    publications = [[r objectForKey:@"publications"] copy];
+    NSDictionary *p =
+        [publications count] ? [publications objectAtIndex:0] : nil;
+    BOOL live = [[p objectForKey:@"connected"] boolValue];
+    [tunnelAutoButton setHidden:p == nil];
+    [tunnelAutoButton setEnabled:!mutation];
+    [tunnelAutoButton setState:[[p objectForKey:@"automatic"] boolValue]
+                                   ? NSOnState
+                                   : NSOffState];
+    [connection
+        setStringValue:
+            [NSString
+                stringWithFormat:
+                    @"%@\n%@%@\n%@", [r objectForKey:@"health"] ?: @"",
+                    [[r objectForKey:@"local_address"] length] ? @"Локально: "
+                                                               : @"",
+                    [r objectForKey:@"local_address"] ?: @"",
+                    p ? [NSString stringWithFormat:@"Интернет: %@\n%@",
+                                                   [p objectForKey:@"date"],
+                                                   [p objectForKey:@"url"]]
+                      : @"Внешний адрес не настроен"]];
+    [connectButton
+        setTitle:p ? (live ? @"Отключить адрес" : @"Подключить адрес")
+                   : @"Добавить туннель…"];
+    [connectButton setEnabled:YES];
+    [openButton setEnabled:[[p objectForKey:@"url"] length] > 0];
+    NSDictionary *t = [r objectForKey:@"traffic"];
+    BOOL measured = [[r objectForKey:@"has_samples"] boolValue];
+    [metrics
+        setStringValue:
+            measured
+                ? [NSString
+                      stringWithFormat:@"За выбранный период: %@ соед. · ↓ %@ "
+                                       @"· ↑ %@ · активно %@",
+                                       [t objectForKey:@"connections"],
+                                       WBytes([[t objectForKey:@"bytes_in"]
+                                           unsignedLongLongValue]),
+                                       WBytes([[t objectForKey:@"bytes_out"]
+                                           unsignedLongLongValue]),
+                                       [t objectForKey:@"active"]]
+                : @"За выбранный период пока нет измерений трафика."];
+    [cpuChart setRangeStart:[[r objectForKey:@"range_start"] doubleValue]
+                        end:[[r objectForKey:@"range_end"] doubleValue]];
+    [ramChart setRangeStart:[[r objectForKey:@"range_start"] doubleValue]
+                        end:[[r objectForKey:@"range_end"] doubleValue]];
+    [cpuChart setPoints:[r objectForKey:@"cpu_series"]
+                   bars:NO
+                caption:@"CPU • %"];
+    [ramChart setPoints:[r objectForKey:@"ram_series"]
+                   bars:NO
+                caption:@"Память • МБ"];
+    [chart setRangeStart:[[r objectForKey:@"range_start"] doubleValue]
+                     end:[[r objectForKey:@"range_end"] doubleValue]];
+    [chart setPoints:[r objectForKey:@"series"]
+                bars:NO
+             caption:@"Передача через CloudPub • КБ/с"];
+    [feedback
+        setStringValue:
+            @"История ресурсов и трафика — 30 дней. Пробелы — нет измерений."];
+    BOOL networkService = [[r objectForKey:@"port"] intValue] > 0;
+    [period setHidden:NO];
+    [chart setHidden:!networkService];
+    [metrics setHidden:!networkService];
+    for (int tag = 20; tag <= 22; tag++)
+      [[self toolButton:tag] setHidden:!networkService];
+    if (!networkService) {
+      NSString *explanation =
+          [label isEqual:@"home.artemlab.personal-apps-backup"]
+              ? @"Проверяет необходимость копий после включения и каждый час "
+                @"работы Mac.\nЧастота, папка и хранение задаются в разделе "
+                @"«Копии» нужного приложения."
+          : [label isEqual:@"home.artemlab.cooling"]
+              ? @"Системная служба управления вентиляторами и температурой "
+                @"Mac.\nДля повседневной работы дополнительные настройки не "
+                @"нужны."
+          : [label isEqual:@"home.artemlab.fail2ban"]
+              ? @"Системная защита SSH от перебора паролей.\nСостояние "
+                @"процесса — сверху, сообщения доступны в журналах."
+              : @"Локальный порт не задан. Состояние процесса и сообщения "
+                @"доступны в панели.\nПараметры запуска своей службы можно "
+                @"изменить в настройках.";
+      [connection setStringValue:explanation];
+      [feedback setStringValue:@"Системные службы работают независимо от "
+                               @"открытого окна панели."];
+    }
+  } else if ([action isEqual:@"backups"]) {
+    [lastBackup release];
+    lastBackup = [r copy];
+    [rows release];
+    rows = [[r objectForKey:@"rows"] copy];
+    [list reloadData];
+    if ([rows count])
+      [list selectRowIndexes:[NSIndexSet indexSetWithIndex:0]
+          byExtendingSelection:NO];
+    BOOL supported = [[r objectForKey:@"supported"] boolValue];
+    for (int tag = 30; tag <= 33; tag++)
+      [[self toolButton:tag] setEnabled:supported];
+    NSDictionary *state = [r objectForKey:@"state"];
+    NSString *last = [state objectForKey:@"success_utc"] ?: @"ещё нет";
+    [backupInfo
+        setStringValue:
+            supported
+                ? [NSString
+                      stringWithFormat:
+                          @"Последняя успешная копия: %@\n%@\n%@",
+                          [r objectForKey:@"success_title"] ?: last,
+                          [[r objectForKey:@"policy"]
+                              objectForKey:@"destination"],
+                          [state objectForKey:@"error"]
+                              ?: @"Копии баз проверяются при создании; "
+                                 @"содержимое записей здесь не открывается."]
+                : [r objectForKey:@"message"]];
+    [self tableViewSelectionDidChange:nil];
+    if (!supported && [[r objectForKey:@"manage_url"] length]) {
+      [[self toolButton:30] setTitle:@"Открыть RepoVault…"];
+      [[self toolButton:30] setEnabled:YES];
+    }
+  } else if ([action isEqual:@"logs"]) {
+    [text setString:[r objectForKey:@"text"] ?: @""];
+  } else if (![action isEqual:@"verify"]) {
+    [owner workspaceRefresh];
+    [self reload:nil];
+  }
+}
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)t {
+  return [rows count];
+}
+- (id)tableView:(NSTableView *)t
+    objectValueForTableColumn:(NSTableColumn *)c
+                          row:(NSInteger)i {
+  NSDictionary *r = [rows objectAtIndex:i];
+  return [[c identifier] isEqual:@"size"]
+             ? WBytes([[r objectForKey:@"size"] unsignedLongLongValue])
+             : [r objectForKey:[c identifier]];
+}
+- (NSDictionary *)selectedRow {
+  NSInteger i = [list selectedRow];
+  return i >= 0 && i < (NSInteger)[rows count] ? [rows objectAtIndex:i] : nil;
+}
+- (void)tableViewSelectionDidChange:(NSNotification *)n {
+  NSDictionary *r = [self selectedRow];
+  [[self toolButton:32] setEnabled:r != nil && !mutation];
+  [[self toolButton:33]
+      setEnabled:[[r objectForKey:@"complete"] boolValue] &&
+                 (![r objectForKey:@"restorable"] ||
+                  [[r objectForKey:@"restorable"] boolValue]) &&
+                 !mutation];
+}
+- (void)tool:(NSButton *)sender {
+  NSInteger tag = [sender tag];
+  NSDictionary *s = [owner workspaceSelection];
+  if (tag == 10) {
+    [owner workspaceAction:[[s objectForKey:@"pid"] intValue] > 0 ||
+                                   ([[s objectForKey:@"scheduled"] boolValue] &&
+                                    [[s objectForKey:@"loaded"] boolValue])
+                               ? 1
+                               : 0];
+    return;
+  }
+  if (tag == 11) {
+    [owner workspaceAction:2];
+    return;
+  }
+  if (tag == 12) {
+    [owner workspaceAction:[autoButton state] == NSOnState ? 30 : 31];
+    return;
+  }
+  if (tag == 24) {
+    [owner workspaceAction:10];
+    return;
+  }
+  if (tag == 25) {
+    [owner workspaceAction:14];
+    return;
+  }
+  NSDictionary *p = [publications count] ? [publications objectAtIndex:0] : nil;
+  if (tag == 26 && p) {
+    NSDictionary *fields = [NSDictionary
+        dictionaryWithObjectsAndKeys:[p objectForKey:@"route_guid"] ?: @"",
+                                     @"route",
+                                     [NSNumber numberWithBool:[tunnelAutoButton
+                                                                  state] ==
+                                                              NSOnState],
+                                     @"automatic", nil];
+    [self request:@"tunnel-policy"
+           params:[NSDictionary dictionaryWithObjectsAndKeys:
+                                    @"publication-policy", @"action",
+                                    [p objectForKey:@"profile_id"], @"id",
+                                    fields, @"fields", nil]
+         mutating:YES];
+    return;
+  }
+  if (tag == 20 && !p) {
+    [owner workspaceCreateTunnel];
+    return;
+  }
+  if (tag == 20 && p) {
+    [self request:@"connect"
+           params:[NSDictionary
+                      dictionaryWithObjectsAndKeys:
+                          [[p objectForKey:@"connected"] boolValue] ? @"stop"
+                                                                    : @"start",
+                          @"action", [p objectForKey:@"profile_id"], @"id",
+                          [p objectForKey:@"route_guid"] ?: @"", @"route", nil]
+         mutating:YES];
+    return;
+  }
+  if (tag == 21 && p) {
+    [[NSWorkspace sharedWorkspace]
+        openURL:[NSURL URLWithString:[p objectForKey:@"url"]]];
+    return;
+  }
+  if (tag == 22) {
+    if (p)
+      [owner
+          workspaceOpenTunnels:[p objectForKey:@"route_guid"] &&
+                                       [[p objectForKey:@"route_guid"] length]
+                                   ? [p objectForKey:@"route_guid"]
+                                   : [p objectForKey:@"profile_id"]];
+    else
+      [owner workspaceCreateTunnel];
+    return;
+  }
+  if (tag == 23) {
+    BOOL show = ![[sender title] hasPrefix:@"▾"];
+    [sender
+        setTitle:show ? @"▾ Технические сведения" : @"▸ Технические сведения"];
+    [backupInfo
+        setStringValue:show ? [NSString
+                                  stringWithFormat:@"%@\nPID %@ · RAM %@ КБ · "
+                                                   @"CPU %@%% · Работает %@",
+                                                   [s objectForKey:@"label"],
+                                                   [s objectForKey:@"pid"],
+                                                   [s objectForKey:@"rss_kib"],
+                                                   [s objectForKey:@"cpu"],
+                                                   [s objectForKey:@"uptime"]]
+                            : @""];
+    return;
+  }
+  if (tag == 30 && [[lastBackup objectForKey:@"manage_url"] length]) {
+    [[NSWorkspace sharedWorkspace]
+        openURL:[NSURL URLWithString:[lastBackup objectForKey:@"manage_url"]]];
+    return;
+  }
+  if (tag == 30) {
+    [self request:@"backup-now" params:nil mutating:YES];
+    return;
+  }
+  if (tag == 31) {
+    [self showSettings];
+    return;
+  }
+  NSDictionary *r = [self selectedRow];
+  if ((tag == 32 || tag == 33) && !r)
+    return;
+  if (tag == 32) {
+    [self request:@"verify"
+           params:[NSDictionary dictionaryWithObject:[r objectForKey:@"path"]
+                                              forKey:@"path"]
+         mutating:YES];
+    return;
+  }
+  if (tag == 33) {
+    NSAlert *a = [[[NSAlert alloc] init] autorelease];
+    [a setMessageText:@"Восстановить выбранную копию?"];
+    [a setInformativeText:
+            [label hasPrefix:@"home.artemlab.user."]
+                ? @"Сначала будет создана копия текущих данных. Служба "
+                  @"ненадолго остановится, её папка данных будет целиком "
+                  @"заменена выбранной копией. Файлы вне папки данных "
+                  @"сохранятся."
+                : @"Сначала будет создана копия текущих баз. Сервер ненадолго "
+                  @"остановится, базы будут заменены и проверены. Ключи "
+                  @"доступа и сертификаты сохранятся."];
+    [a addButtonWithTitle:@"Восстановить"];
+    [a addButtonWithTitle:@"Отмена"];
+    if ([a runModal] != NSAlertFirstButtonReturn)
+      return;
+    NSString *app =
+        [label hasPrefix:@"home.artemlab.user."]
+            ? [@"custom-" stringByAppendingString:
+                              [label substringFromIndex:[@"home.artemlab.user."
+                                                            length]]]
+        : [label isEqual:@"home.artemlab.voice-journal"] ? @"journal"
+                                                         : @"tasks";
+    [self request:@"restore"
+           params:[NSDictionary
+                      dictionaryWithObjectsAndKeys:app, @"app",
+                                                   [r objectForKey:@"id"],
+                                                   @"snapshot", nil]
+         mutating:YES];
+  }
+}
+- (void)showSettings {
+  NSDictionary *p = [lastBackup objectForKey:@"policy"];
+  if (!p)
+    return;
+  settings = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 580, 305)
+                                         styleMask:NSTitledWindowMask
+                                           backing:NSBackingStoreBuffered
+                                             defer:NO];
+  [settings setTitle:@"Резервное копирование"];
+  NSView *v = [settings contentView];
+  policyEnabled = [self button:@"Создавать копии автоматически"
+                           tag:40
+                        parent:v];
+  [policyEnabled setButtonType:NSSwitchButton];
+  [policyEnabled setFrame:NSMakeRect(20, 250, 535, 26)];
+  [policyEnabled setState:[[p objectForKey:@"enabled"] boolValue] ? NSOnState
+                                                                  : NSOffState];
+  NSTextField *l = WText(@"Частота", 12);
+  [l setFrame:NSMakeRect(20, 207, 140, 22)];
+  [v addSubview:l];
+  policyInterval =
+      [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, 203, 390, 28)
+                                  pullsDown:NO] autorelease];
+  [policyInterval
+      addItemsWithTitles:[NSArray arrayWithObjects:@"Каждый час",
+                                                   @"Каждые 6 часов",
+                                                   @"Каждые 12 часов",
+                                                   @"Каждый день работы Mac",
+                                                   @"Каждые 2 дня",
+                                                   @"Каждую неделю", nil]];
+  NSArray *hours = [NSArray
+      arrayWithObjects:[NSNumber numberWithInt:1], [NSNumber numberWithInt:6],
+                       [NSNumber numberWithInt:12], [NSNumber numberWithInt:24],
+                       [NSNumber numberWithInt:48],
+                       [NSNumber numberWithInt:168], nil];
+  [policyInterval
+      selectItemAtIndex:[hours
+                            indexOfObject:[p objectForKey:@"interval_hours"]]];
+  [v addSubview:policyInterval];
+  l = WText(@"Хранение", 12);
+  [l setFrame:NSMakeRect(20, 165, 140, 22)];
+  [v addSubview:l];
+  policyRetention =
+      [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, 161, 390, 28)
+                                  pullsDown:NO] autorelease];
+  [policyRetention
+      addItemsWithTitles:[NSArray arrayWithObjects:@"Все копии — без удаления",
+                                                   @"7 дней", @"30 дней",
+                                                   @"90 дней", @"1 год", nil]];
+  NSArray *days = [NSArray
+      arrayWithObjects:[NSNumber numberWithInt:0], [NSNumber numberWithInt:7],
+                       [NSNumber numberWithInt:30], [NSNumber numberWithInt:90],
+                       [NSNumber numberWithInt:365], nil];
+  [policyRetention
+      selectItemAtIndex:[days
+                            indexOfObject:[p objectForKey:@"retention_days"]]];
+  [v addSubview:policyRetention];
+  policyPath = WText([p objectForKey:@"destination"], 11);
+  [policyPath setFrame:NSMakeRect(20, 111, 420, 40)];
+  [v addSubview:policyPath];
+  NSButton *choose = [self button:@"Выбрать…" tag:41 parent:v];
+  [choose setFrame:NSMakeRect(442, 116, 115, 30)];
+  l = WText(@"Пропущенные копии создаются после включения.\nУдаление старых "
+            @"копий — только после успешной новой копии.",
+            11);
+  [l setFrame:NSMakeRect(20, 57, 535, 42)];
+  [v addSubview:l];
+  NSButton *cancel = [self button:@"Отмена" tag:42 parent:v];
+  [cancel setFrame:NSMakeRect(300, 13, 116, 32)];
+  [cancel setKeyEquivalent:[NSString stringWithFormat:@"%C", (unichar)27]];
+  NSButton *save = [self button:@"Сохранить" tag:43 parent:v];
+  [save setFrame:NSMakeRect(424, 13, 132, 32)];
+  [save setKeyEquivalent:@"\r"];
+  for (NSView *sub in [v subviews])
+    if ([sub isKindOfClass:[NSButton class]]) {
+      [(NSButton *)sub setTarget:self];
+      [(NSButton *)sub setAction:@selector(settingsTool:)];
+    }
+  [NSApp beginSheet:settings
+      modalForWindow:[content window]
+       modalDelegate:nil
+      didEndSelector:NULL
+         contextInfo:NULL];
+  [NSApp runModalForWindow:settings];
+  [NSApp endSheet:settings];
+  [settings orderOut:nil];
+  [settings release];
+  settings = nil;
+}
+- (void)settingsTool:(NSButton *)b {
+  NSInteger tag = [b tag];
+  if (tag == 41) {
+    NSOpenPanel *p = [NSOpenPanel openPanel];
+    [p setCanChooseFiles:NO];
+    [p setCanChooseDirectories:YES];
+    [p setCanCreateDirectories:YES];
+    [p setTitle:@"Папка резервных копий этой службы"];
+    if ([p runModal] == NSOKButton)
+      [policyPath setStringValue:[p filename]];
+    return;
+  }
+  if (tag == 42) {
+    [NSApp stopModal];
+    return;
+  }
+  if (tag != 43)
+    return;
+  NSArray *h = [NSArray arrayWithObjects:[NSNumber numberWithInt:1],
+                                         [NSNumber numberWithInt:6],
+                                         [NSNumber numberWithInt:12],
+                                         [NSNumber numberWithInt:24],
+                                         [NSNumber numberWithInt:48],
+                                         [NSNumber numberWithInt:168], nil],
+          *d = [NSArray arrayWithObjects:[NSNumber numberWithInt:0],
+                                         [NSNumber numberWithInt:7],
+                                         [NSNumber numberWithInt:30],
+                                         [NSNumber numberWithInt:90],
+                                         [NSNumber numberWithInt:365], nil];
+  NSDictionary *p = [NSDictionary
+      dictionaryWithObjectsAndKeys:
+          [NSNumber numberWithBool:[policyEnabled state] == NSOnState],
+          @"enabled", [h objectAtIndex:[policyInterval indexOfSelectedItem]],
+          @"interval_hours",
+          [d objectAtIndex:[policyRetention indexOfSelectedItem]],
+          @"retention_days", [policyPath stringValue], @"destination", nil];
+  [NSApp stopModal];
+  [self request:@"backups"
+         params:[NSDictionary
+                    dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],
+                                                 @"save_policy", p, @"policy",
+                                                 nil]
+       mutating:YES];
+}
+- (void)capturePreview:(NSString *)path {
+  NSView *v = [[content window] contentView];
+  [v display];
+  NSBitmapImageRep *r = [v bitmapImageRepForCachingDisplayInRect:[v bounds]];
+  [v cacheDisplayInRect:[v bounds] toBitmapImageRep:r];
+  [[r representationUsingType:NSPNGFileType
+                   properties:[NSDictionary dictionary]] writeToFile:path
+                                                          atomically:YES];
+  chmod([path fileSystemRepresentation], 0600);
+}
 @end
