@@ -154,11 +154,11 @@ SHA-256 всего образа со страницей приватного р�
 
 Допуск проверяющего скрипта выполняется из доверенной копии Git-ревизии
 релиза. Открытый ключ получите отдельно по тому же доверенному каналу.
-Для сборки 5.5.0-rc.5 используйте `mac-services/keys/5.5.0-rc5.pem`.
+Для сборки 5.5.0-rc.6 используйте `mac-services/keys/5.5.0-rc6.pem`.
 
 ```sh
 sudo /usr/bin/install -d -o root -g wheel -m 0755 /usr/local/etc/artemlab
-sudo /usr/bin/install -o root -g wheel -m 0644 mac-services/keys/5.5.0-rc5.pem /usr/local/etc/artemlab/Release-public.pem
+sudo /usr/bin/install -o root -g wheel -m 0644 mac-services/keys/5.5.0-rc6.pem /usr/local/etc/artemlab/Release-public.pem
 sudo /usr/bin/install -o root -g wheel -m 0755 mac-services/install-verified.py /usr/local/libexec/artemlab-install-verified
 ```
 
@@ -182,8 +182,12 @@ sudo /usr/bin/install -o root -g wheel -m 0755 mac-services/install-verified.py 
 Для новых пользовательских служб stdout и stderr проходят через закрытые
 журналы с отметками времени, маскированием известных форматов секретов и
 ротацией по размеру. Службы старого формата переходят на этот способ при
-сохранении настроек и следующем запуске. Системные и встроенные приложения
-пока используют собственные журналы.
+сохранении настроек и следующем запуске. Контроллер туннелей и сборщик метрик включают ротацию при обновлении.
+Для встроенных служб «Бортовой журнал», RepoVault и планировщика копий
+администратор может включить её командой
+`sudo /usr/local/libexec/artemlab-services enable-bounded-logs <label>`.
+Действующие серверы кратковременно перезапустятся. Панель продолжит показывать
+прежние журналы. Охлаждение и защита SSH ведут системные журналы отдельно.
 
 ### Данные и границы проверочного выпуска
 

@@ -235,3 +235,18 @@ class BoundedServiceLogs(unittest.TestCase):
             self.assertNotIn('example-test-credential', output)
             self.assertNotIn('another test credential', output)
             self.assertIn('normal message', output)
+
+    def test_builtin_wrapper_keeps_original_arguments_and_log_history(self):
+        import service_logs
+        original = {
+            'ProgramArguments': ['/bin/bash', '/home/test/app.sh', '--name', 'Demo Value'],
+            'StandardErrorPath': '/home/test/old-stderr.log',
+            'StandardOutPath': '/dev/null',
+            'EnvironmentVariables': {'TZ': 'UTC'},
+        }
+        updated = service_logs.wrapped_job(original, Path('/home/test/logs'), Path('/home/test/tools'))
+        self.assertEqual(updated['ProgramArguments'][-4:], original['ProgramArguments'])
+        self.assertEqual(updated['EnvironmentVariables']['TZ'], 'UTC')
+        self.assertEqual(updated['EnvironmentVariables']['ARTEMLAB_PREVIOUS_STDERR'], '/home/test/old-stderr.log')
+        self.assertEqual(updated['StandardErrorPath'], '/dev/null')
+        self.assertEqual(service_logs.wrapped_job(updated, Path('/elsewhere'), Path('/elsewhere')), updated)

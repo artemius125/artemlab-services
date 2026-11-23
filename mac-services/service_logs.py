@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import selectors
 import stat
+import sys
 
 MAX_BYTES = 2 * 1024 * 1024
 GENERATIONS = 2
@@ -74,11 +75,16 @@ class LogStream:
         self.redactor = Redactor()
         self.buffer = bytearray()
         self.discard = False
+        self.writable = True
 
     def emit(self, raw):
         timestamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
         message = self.redactor.line(raw.decode('utf-8', 'replace').rstrip('\r'))
-        append(self.path, f'{timestamp} {message}\n')
+        if self.writable:
+            try:
+                append(self.path, f'{timestamp} {message}\n')
+            except (OSError, ValueError):
+                self.writable = False
 
     def receive(self, chunk):
         parts = chunk.split(b'\n')
@@ -140,3 +146,38 @@ def redirect(directory):
         os.close(read)
         os.dup2(write, index)
         os.close(write)
+
+
+def wrapped_job(job, directory, tools):
+    """Keep launchd as supervisor and use the original program in the same PID."""
+    result = dict(job)
+    env = dict(job.get('EnvironmentVariables', {}))
+    if env.get('ARTEMLAB_LOG_DIRECTORY'):
+        return result
+    args = job.get('ProgramArguments', [])
+    program = job.get('Program') or (args[0] if args else '')
+    if not args or not Path(program).is_absolute():
+        raise ValueError('Для ротации нужен абсолютный путь программы службы.')
+    if job.get('Program'):
+        args = [program, *args[1:]]
+    for key, setting in (('StandardOutPath', 'ARTEMLAB_PREVIOUS_STDOUT'),
+                         ('StandardErrorPath', 'ARTEMLAB_PREVIOUS_STDERR')):
+        previous = job.get(key)
+        if previous and previous != '/dev/null':
+            env[setting] = previous
+        result[key] = '/dev/null'
+    result.pop('Program', None)
+    env['ARTEMLAB_LOG_DIRECTORY'] = str(directory)
+    result['EnvironmentVariables'] = env
+    result['ProgramArguments'] = [
+        '/opt/local/bin/python3.12', '-I', '-B', str(tools/'service_logs.py'), *args,
+    ]
+    return result
+
+
+if __name__ == '__main__':
+    if not os.getuid() or len(sys.argv) < 2:
+        raise SystemExit(77)
+    command = sys.argv[1:]
+    redirect(os.environ['ARTEMLAB_LOG_DIRECTORY'])
+    os.execve(command[0], command, os.environ)

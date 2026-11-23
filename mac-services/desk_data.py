@@ -91,6 +91,11 @@ def metadata(label):
     if streams:
         for filename, name in (('stdout.log', 'Основной журнал'), ('stderr.log', 'Ошибки')):
             logs.append({'name':name, 'path':str(Path(streams)/filename)})
+    for key, name in (('ARTEMLAB_PREVIOUS_STDOUT', 'Прежний основной журнал'),
+                      ('ARTEMLAB_PREVIOUS_STDERR', 'Прежний журнал ошибок')):
+        path = d.get('EnvironmentVariables', {}).get(key)
+        if path and Path(path).is_absolute() and not any(row['path'] == path for row in logs):
+            logs.append({'name': name, 'path': path})
     for key,name in [('StandardOutPath','Основной журнал'),('StandardErrorPath','Ошибки')]:
         path=d.get(key)
         if path and path != '/dev/null' and path not in[x['path']for x in logs]:logs.append({'name':name,'path':path})

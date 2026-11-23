@@ -9,12 +9,14 @@ import plistlib
 import pwd
 import runpy
 import subprocess
+import stat
 import time
 
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from install_state import atomic_write as atomic, restore_application, sync_directory
+from service_logs import wrapped_job
 
 CONFIG=Path('/Library/Application Support/ArtemLab/Installation.plist')
 AGENT=Path('/Applications/Сервисы ArtemLab.app/Contents/Helpers/ArtemLab Tunnel Agent.app/Contents/MacOS/TunnelAgent')
@@ -177,6 +179,16 @@ def activate(previous_install, *, record_recovery=None):
         common={'UserName':user.pw_name,'RunAtLoad':True,'Umask':63,'EnvironmentVariables':{'HOME':str(home),'PATH':'/opt/local/bin:/usr/bin:/bin','LANG':'en_US.UTF-8'},'StandardOutPath':'/dev/null'}
         jobs=[dict(common,Label=LABELS[0],ProgramArguments=[str(AGENT)],KeepAlive=True,ThrottleInterval=15,ExitTimeOut=5,SessionCreate=True,StandardErrorPath=str(home/'Servers/Logs/tunnel-controller.log')),
               dict(common,Label=LABELS[1],ProgramArguments=['/opt/local/bin/python3.12','-I','-B',str(home/'Servers/Tools/maintenance.py'),'serve',''],KeepAlive=True,ThrottleInterval=10,ExitTimeOut=15,StandardErrorPath=str(home/'Servers/Logs/resource-sampler.log'))]
+        log_root = home/'Servers/Logs'
+        for job in jobs:
+            directory = log_root/('Bounded-Tunnels' if job['Label'] == LABELS[0] else 'Bounded-Metrics')
+            with installation_tools['file_owner'](user):
+                directory.mkdir(mode=0o700, exist_ok=True)
+                info = directory.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != user.pw_uid or info.st_mode & 0o077:
+                    raise ValueError('Небезопасная папка журналов ArtemLab.')
+        jobs = [wrapped_job(job, log_root/folder, home/'Servers/Tools')
+                for job, folder in zip(jobs, ('Bounded-Tunnels', 'Bounded-Metrics'))]
         started=time.time()
         if previous_publications is not None:
             atomic(RESUME, plistlib.dumps({'created': started, 'profiles': sorted(previous_publications)}), 0o644)

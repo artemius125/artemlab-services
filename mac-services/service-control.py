@@ -326,9 +326,77 @@ def remove_service(label, *, preflight=False):
     print('USER_APPLICATION_REMOVED')
 
 
+def enable_builtin_logs(label):
+    import service_logs
+    import socket
+    import time
+
+    directories = {
+        'home.artemlab.voice-journal': HOME/'Servers/Voice Journal/Logs/Bounded',
+        'home.artemlab.repovault': HOME/'Library/Logs/ArtemLab/RepoVault/Bounded',
+        'home.artemlab.personal-apps-backup': HOME/'Servers/Logs/Bounded-Backup',
+    }
+    endpoints = {'home.artemlab.voice-journal': 8787, 'home.artemlab.repovault': 8443}
+    if label not in directories:
+        raise ValueError('Ротация для этой службы настраивается отдельно.')
+    path, job = read_jobs()[label]
+    if job.get('UserName') != USER:
+        raise ValueError('Неожиданный владелец задания.')
+    if job.get('EnvironmentVariables', {}).get('ARTEMLAB_LOG_DIRECTORY'):
+        print('SERVICE_LOGS_ALREADY_BOUNDED')
+        return
+    directory = directories[label]
+    owner = pwd.getpwnam(USER)
+    with file_owner_for_read(owner):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner.pw_uid or info.st_mode & 0o077:
+            raise ValueError('Небезопасная папка журналов.')
+    updated = service_logs.wrapped_job(job, directory, HOME/'Servers/Tools')
+    before = launch('list', label)
+    loaded = before.returncode == 0
+    running = bool(re.search(r'"PID"\s*=\s*[1-9]', before.stdout))
+    if running and label not in endpoints:
+        raise ValueError('Дождитесь окончания текущего задания копирования.')
+    original = path.read_bytes()
+    if loaded and launch('unload', str(path)).returncode:
+        raise ValueError('Не удалось снять задание для смены журналов.')
+    try:
+        write_atomic(path, plistlib.dumps(updated), 0o644)
+        if loaded and launch('load', str(path)).returncode:
+            raise ValueError('Не удалось восстановить задание.')
+        if running:
+            if launch('start', label).returncode:
+                raise ValueError('Не удалось запустить службу.')
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                try:
+                    with socket.create_connection(('127.0.0.1', endpoints[label]), timeout=1):
+                        if re.search(r'"PID"\s*=\s*[1-9]', launch('list', label).stdout):
+                            break
+                except OSError:
+                    pass
+                time.sleep(.25)
+            else:
+                raise ValueError('Служба не подтвердила запуск.')
+    except BaseException:
+        if launch('list', label).returncode == 0:
+            if launch('unload', str(path)).returncode:
+                raise RuntimeError('Не удалось остановить новое задание для отката.')
+        write_atomic(path, original, 0o644)
+        if loaded and launch('load', str(path)).returncode:
+            raise RuntimeError('Не удалось восстановить прежнее задание.')
+        if running and launch('start', label).returncode:
+            raise RuntimeError('Не удалось запустить прежнее задание.')
+        raise
+    print('SERVICE_LOGS_BOUNDED')
+
+
 def main():
     if os.geteuid()!=0:raise SystemExit(77)
     configure_installation()
+    if len(sys.argv) == 3 and sys.argv[1] == 'enable-bounded-logs':
+        enable_builtin_logs(sys.argv[2]);return
     if len(sys.argv)==3 and sys.argv[1] in ('remove', 'remove-preflight'):
         remove_service(sys.argv[2], preflight=sys.argv[1] == 'remove-preflight');return
     if len(sys.argv)==3 and sys.argv[1]in('create','update'):
