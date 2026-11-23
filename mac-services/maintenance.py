@@ -472,7 +472,7 @@ def logs(meta,params):
     for p in data.publications(meta,{})['rows']:
         path=data.SUPPORT/'Events'/(p['profile_id']+'.log');sources.append({'path':str(path),'name':'Соединение CloudPub'})
     for source in sources:
-        paths=[Path(source['path']+'.1'),Path(source['path'])];kept=[]
+        paths=[Path(source['path']+suffix) for suffix in ('.2','.1','')];kept=[]
         for path in paths:
             try:
                 with path.open('rb')as f:

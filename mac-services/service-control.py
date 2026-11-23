@@ -180,13 +180,17 @@ def create_service(identity,update=False):
         st=directory.lstat()
         if not stat.S_ISDIR(st.st_mode)or st.st_uid!=0 or st.st_mode&0o022:raise ValueError('unsafe log directory')
         os.chmod(directory,0o755)
-    for namepart in['stdout.log','stderr.log']:
-        fd=os.open(logs/namepart,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
-        st=os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode)or st.st_nlink!=1:os.close(fd);raise ValueError('unsafe log file')
-        os.fchown(fd,user.pw_uid,user.pw_gid);os.fchmod(fd,0o600);os.close(fd)
-    env={'HOME':str(HOME),'PATH':'/opt/local/bin:/usr/bin:/bin','PYTHONDONTWRITEBYTECODE':'1','ARTEMLAB_SERVICE_DATA':str(request_data.get('data_directory')or base/'Data'),'ARTEMLAB_SERVICE_PORT':str(port),'ARTEMLAB_ORIGIN_PROTOCOL':request_data.get('origin_protocol','http'),'ARTEMLAB_ORIGIN_CA':request_data.get('origin_ca','')}
-    job={'Label':label,'Comment':name,'UserName':USER,'GroupName':'staff','ProgramArguments':command,'WorkingDirectory':cwd,'RunAtLoad':auto,'KeepAlive':auto and request_data.get('keepalive',True),'ThrottleInterval':10,'Umask':63,'EnvironmentVariables':env,'StandardOutPath':str(logs/'stdout.log'),'StandardErrorPath':str(logs/'stderr.log')}
+    streams = logs/'Streams'
+    try:
+        streams.mkdir(mode=0o700)
+        os.chown(streams, user.pw_uid, user.pw_gid)
+    except FileExistsError:
+        pass
+    info = streams.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != user.pw_uid or info.st_mode & 0o077:
+        raise ValueError('unsafe service log directory')
+    env={'HOME':str(HOME),'PATH':'/opt/local/bin:/usr/bin:/bin','PYTHONDONTWRITEBYTECODE':'1','ARTEMLAB_SERVICE_DATA':str(request_data.get('data_directory')or base/'Data'),'ARTEMLAB_SERVICE_PORT':str(port),'ARTEMLAB_ORIGIN_PROTOCOL':request_data.get('origin_protocol','http'),'ARTEMLAB_ORIGIN_CA':request_data.get('origin_ca',''),'ARTEMLAB_LOG_DIRECTORY':str(streams)}
+    job={'Label':label,'Comment':name,'UserName':USER,'GroupName':'staff','ProgramArguments':command,'WorkingDirectory':cwd,'RunAtLoad':auto,'KeepAlive':auto and request_data.get('keepalive',True),'ThrottleInterval':10,'Umask':63,'EnvironmentVariables':env,'StandardOutPath':'/dev/null','StandardErrorPath':'/dev/null'}
     runtime=base/'Runtime.plist'
     # Runtime and launchd plist form one change. Roll back both if a write or
     # launchctl operation fails, including a failed restart after unloading.
@@ -288,6 +292,16 @@ def remove_service(label, *, preflight=False):
         if log_dir.is_dir():
             if log_dir.resolve() != log_dir or log_dir.stat().st_uid != 0:
                 raise ValueError('Недопустимая папка журналов.')
+            streams = log_dir/'Streams'
+            if streams.exists() or streams.is_symlink():
+                info = streams.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != user.pw_uid:
+                    raise ValueError('Недопустимая папка журналов.')
+                with file_owner_for_read(user):
+                    for name in ('stdout.log', 'stderr.log'):
+                        for suffix in ('', '.1', '.2'):
+                            (streams/(name+suffix)).unlink(missing_ok=True)
+                streams.rmdir()
             for name in ('stdout.log', 'stderr.log'):
                 (log_dir/name).unlink(missing_ok=True)
             log_dir.rmdir()

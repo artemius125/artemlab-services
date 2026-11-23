@@ -13,10 +13,10 @@ import tarfile
 APP_NAME = 'Сервисы ArtemLab.app'
 INSTALLER_NAME = 'Установить Сервисы ArtemLab.app'
 SUPPORT_FILES = (
-    'install-unified.py', 'configure-system-tunnels.py',
-    'service-control.py', 'service-control.sh', 'service_runtime.py',
+    'install-unified.py', 'install_state.py', 'configure-system-tunnels.py',
+    'service-control.py', 'service-control.sh', 'service_runtime.py', 'service_logs.py',
     'generic_backup.py', 'service_catalog.py', 'import_project.py',
-    'backup.py', 'desk_data.py', 'maintenance.py', 'metrics_service.py',
+    'backup.py', 'backup_remediation.py', 'desk_data.py', 'maintenance.py', 'metrics_service.py',
     'tunnel_readout.py', 'run-task-tls.py', 'local_journal.py',
     'portable/export_portable.py', 'cooling/COPYING', 'README.md',
 )

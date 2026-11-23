@@ -87,9 +87,13 @@ def metadata(label):
     else:
         kind='system';base=ROOT/'Tools';source=Path(d.get('WorkingDirectory')or'/usr/local/libexec');database=None
     logs=[]
+    streams = d.get('EnvironmentVariables', {}).get('ARTEMLAB_LOG_DIRECTORY')
+    if streams:
+        for filename, name in (('stdout.log', 'Основной журнал'), ('stderr.log', 'Ошибки')):
+            logs.append({'name':name, 'path':str(Path(streams)/filename)})
     for key,name in [('StandardOutPath','Основной журнал'),('StandardErrorPath','Ошибки')]:
         path=d.get(key)
-        if path and path not in[x['path']for x in logs]:logs.append({'name':name,'path':path})
+        if path and path != '/dev/null' and path not in[x['path']for x in logs]:logs.append({'name':name,'path':path})
     return {'kind':kind,'base':base,'source':source,'db':database,'logs':logs,'job':d,'label':label}
 def database(path):
     db=sqlite3.connect('file:'+str(path)+'?mode=ro',uri=True,timeout=3);db.row_factory=sqlite3.Row

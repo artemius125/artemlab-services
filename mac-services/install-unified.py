@@ -13,6 +13,15 @@ import subprocess
 import time
 import tempfile
 from contextlib import contextmanager
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from install_state import InstallJournal, atomic_write, restore_application, sync_directory
+
+
+APPLICATION = Path('/Applications/Сервисы ArtemLab.app')
+ROLLBACK = Path('/var/root/artemlab-security-backups')
+RECOVERY = Path('/var/db/artemlab-services/Update-in-progress.plist')
 
 
 @contextmanager
@@ -32,18 +41,7 @@ def file_owner(user):
         os.setegid(old_gid)
 
 
-def replace_bytes(path, content, mode):
-    fd, temporary = tempfile.mkstemp(prefix='.artemlab-install-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as output:
-            os.fchmod(fd, mode)
-            output.write(content)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+replace_bytes = atomic_write
 
 
 def restore_files(rollback, writes, user):
@@ -75,6 +73,27 @@ def installation_lock():
     return lock
 
 
+def recover(journal, source):
+    if not journal.location.exists() and not journal.location.is_symlink():
+        return False
+    state = journal.read()
+    rollback = journal.rollback(state)
+    if not state.get('committed'):
+        owner = pwd.getpwnam(state['user'])
+        if state.get('activation'):
+            snapshot = journal.activation(state, state['activation'])
+            restore = runpy.run_path(str(source/'configure-system-tunnels.py'))['restore']
+            restore(snapshot)
+        else:
+            restore_application(APPLICATION, rollback, state['had_app'])
+            manifest = rollback/'Installed-files.plist'
+            if manifest.is_file():
+                restore_files(rollback, plistlib.loads(manifest.read_bytes()), owner)
+        print('PREVIOUS_INSTALLATION_RECOVERED', rollback)
+    journal.finish(state)
+    return True
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--source',type=Path,required=True,help='Repository/source folder')
@@ -82,14 +101,22 @@ def main():
     parser.add_argument('--user',required=True)
     parser.add_argument('--update-cooling',action='store_true',help='Replace the configured Macmini3,1 cooling executable for its next restart')
     parser.add_argument('--activate', action='store_true', help='Switch and verify the existing system jobs')
+    parser.add_argument('--recover-only', action='store_true')
     parser.add_argument('--keychain-interactive', action='store_true', help='Allow the usual System Keychain administrator confirmation')
     args=parser.parse_args()
     if os.geteuid()!=0:raise SystemExit('Administrator required')
     with installation_lock():
-        install(args)
+        root = ROLLBACK.resolve()
+        journal = InstallJournal(RECOVERY, root, APPLICATION.parent)
+        recovered = recover(journal, args.source.resolve()/'mac-services')
+        if args.recover_only:
+            if not recovered:
+                print('NO_INTERRUPTED_UPDATE')
+        else:
+            install(args, journal)
 
 
-def install(args):
+def install(args, journal):
     user=pwd.getpwnam(args.user)
     if user.pw_uid<500:raise ValueError('Use a regular service account')
     home=Path(user.pw_dir)
@@ -99,20 +126,21 @@ def install(args):
     for bundle in(new,new/helper):subprocess.run(['/usr/bin/codesign','-v',str(bundle)],check=True)
     info=plistlib.loads((new/'Contents/Info.plist').read_bytes())
     if info['CFBundleIdentifier']!='home.artemlab.ServiceDesk':raise ValueError('Wrong application')
-    rollback_root = Path('/var/root/artemlab-security-backups')
+    rollback_root = journal.rollback_root
     rollback_root.mkdir(mode=0o700, exist_ok=True)
     st = rollback_root.lstat()
     if not stat.S_ISDIR(st.st_mode) or st.st_uid or st.st_mode & 0o077:
         raise ValueError('Unsafe rollback directory')
     rollback = rollback_root/('unified-'+info['CFBundleShortVersionString']+'-'+str(time.time_ns()))
     rollback.mkdir(mode=0o700)
-    app=Path('/Applications/Сервисы ArtemLab.app')
+    app=APPLICATION
     staging = Path(tempfile.mkdtemp(prefix='.artemlab-update-', dir=app.parent))
     staging.chmod(0o755)
     pending = staging/app.name
     writes = []
-    app_moved = False
-    new_installed = False
+    state = {'user': user.pw_name, 'rollback': rollback.name, 'stage': staging.name,
+             'had_app': app.exists()}
+    journal.write(state)
     manifest = rollback/'Installed-files.plist'
     replace_bytes(manifest, plistlib.dumps(writes), 0o600)
 
@@ -130,7 +158,7 @@ def install(args):
         if prior is not None:
             saved = rollback / str(dst).lstrip('/')
             saved.parent.mkdir(parents=True, exist_ok=True)
-            saved.write_bytes(prior)
+            replace_bytes(saved, prior, 0o600)
         entry = dict(path=str(dst), user_file=user_file, existed=prior is not None, mode=previous_mode)
         writes.append(entry)
         replace_bytes(manifest, plistlib.dumps(writes), 0o600)
@@ -190,26 +218,29 @@ def install(args):
             replace(candidate,cooling,0o755)
         replace(source/'service-control.sh',Path('/usr/local/libexec/artemlab-services'),0o755)
         # Dependencies first: the existing sampler/backup jobs can keep running.
-        for name in('generic_backup.py','service_catalog.py','service_runtime.py','import_project.py','backup.py','desk_data.py','maintenance.py','metrics_service.py','tunnel_readout.py','run-task-tls.py','local_journal.py'):
+        for name in('generic_backup.py','service_catalog.py','service_runtime.py','service_logs.py','import_project.py','backup.py','backup_remediation.py','desk_data.py','maintenance.py','metrics_service.py','tunnel_readout.py','run-task-tls.py','local_journal.py'):
             replace(source/name,home/'Servers/Tools'/name,0o700,True)
         replace(source/'portable/export_portable.py',home/'Servers/Tools/export-portable.py',0o700,True)
-        if app.exists():app.rename(rollback/app.name);app_moved=True
+        if app.exists():
+            app.rename(rollback/app.name)
+            sync_directory(rollback)
         pending.rename(app)
-        new_installed = True
+        sync_directory(app.parent)
         subprocess.run(['/usr/bin/codesign','-v',str(app)],check=True)
         if args.activate:
             activate = runpy.run_path(str(source/'configure-system-tunnels.py'))['activate']
-            activate(rollback)
+
+            def record_activation(snapshot):
+                state['activation'] = snapshot.name
+                journal.write(state)
+
+            activate(rollback, record_recovery=record_activation)
+        state['committed'] = True
+        journal.write(state)
     except BaseException:
-        if not (rollback/'Activation-restored').exists():
-            if new_installed and app.exists():
-                shutil.rmtree(app)
-            if app_moved and (rollback/app.name).exists():
-                (rollback/app.name).rename(app)
-        restore_files(rollback, writes, user)
+        recover(journal, source)
         raise
-    finally:
-        shutil.rmtree(staging)
+    journal.finish(state)
     print('INSTALLED',info['CFBundleShortVersionString'],'ROLLBACK',rollback)
 
 if __name__=='__main__':main()

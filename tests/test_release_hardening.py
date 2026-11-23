@@ -118,3 +118,120 @@ class SignedPayload(unittest.TestCase):
                     payload.addfile(tarfile.TarInfo(path))
                 with self.assertRaisesRegex(ValueError, 'Недопустимый'):
                     installer.unpack(archive, root)
+
+
+class InterruptedUpdate(unittest.TestCase):
+    def test_sigkill_leaves_recoverable_states(self):
+        import install_state
+        from types import SimpleNamespace
+
+        spec = importlib.util.spec_from_file_location('unified_install', SOURCE/'install-unified.py')
+        update = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(update)
+        child = """
+import os, plistlib, signal, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from install_state import InstallJournal, atomic_write
+root, phase = Path(sys.argv[2]), sys.argv[3]
+apps, snapshots = root/'Applications', root/'Snapshots'
+app, rollback = apps/'ArtemLab.app', snapshots/'unified-test'
+stage = apps/'.artemlab-update-test'
+journal = InstallJournal(root/'state.plist', snapshots, apps, owner=os.getuid())
+state = {'user': 'synthetic', 'stage': stage.name, 'rollback': rollback.name, 'had_app': True}
+journal.write(state)
+target = root/'tool.py'
+saved = rollback/str(target).lstrip('/')
+saved.parent.mkdir(parents=True)
+atomic_write(saved, target.read_bytes())
+atomic_write(rollback/'Installed-files.plist', plistlib.dumps([
+    {'path': str(target), 'mode': 0o600, 'existed': True, 'user_file': False}
+]))
+atomic_write(target, b'new tool')
+if phase != 'file':
+    app.rename(rollback/app.name)
+if phase in ('swap', 'committed'):
+    (stage/'ArtemLab.app').rename(app)
+if phase == 'committed':
+    journal.write(dict(state, committed=True))
+os.kill(os.getpid(), signal.SIGKILL)
+"""
+        for phase in ('file', 'move', 'swap', 'committed'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                app = root/'Applications/ArtemLab.app'
+                app.mkdir(parents=True)
+                (app/'program').write_text('old program')
+                rollback = root/'Snapshots/unified-test'
+                rollback.mkdir(parents=True, mode=0o700)
+                stage = app.parent/'.artemlab-update-test'
+                new_app = stage/app.name
+                stage.mkdir(mode=0o755)
+                new_app.mkdir()
+                (new_app/'program').write_text('new program')
+                (root/'tool.py').write_text('old tool')
+
+                proc = subprocess.run([sys.executable, '-c', child, str(SOURCE), str(root), phase])
+                self.assertEqual(proc.returncode, -9)
+                journal = install_state.InstallJournal(root/'state.plist', rollback.parent,
+                                                       app.parent, owner=os.getuid())
+                with patch.object(update, 'APPLICATION', app), \
+                     patch.object(update.pwd, 'getpwnam', return_value=SimpleNamespace()):
+                    self.assertTrue(update.recover(journal, SOURCE))
+                    self.assertFalse(update.recover(journal, SOURCE))
+                expected = 'new' if phase == 'committed' else 'old'
+                self.assertEqual((app/'program').read_text(), expected+' program')
+                self.assertEqual((root/'tool.py').read_text(), expected+' tool')
+                self.assertFalse(stage.exists())
+                self.assertFalse(journal.location.exists())
+
+
+class LegacySnapshotRemediation(unittest.TestCase):
+    def test_portable_redaction_preserves_verified_user_data(self):
+        import backup_remediation as remediation
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            snapshot = root/'Готовая копия'
+            app = snapshot/'Хранилище репозиториев'
+            target = app/'Данные и настройки'
+            target.mkdir(parents=True)
+            (target/'github-token').write_text('synthetic credential')
+            (target/'report.txt').write_text('user archive')
+            exporter = remediation.exporter_module()
+            import json
+
+            for base in (app, snapshot):
+                (base/'Состав копии.json').write_text(json.dumps({'format': 1, 'files': exporter.manifest(base)}))
+            self.assertEqual(remediation.portable_snapshots(root, False)['credential_files'], 1)
+            self.assertTrue((target/'github-token').is_file())
+            self.assertEqual(remediation.portable_snapshots(root, True)['credential_files'], 1)
+            self.assertFalse((target/'github-token').exists())
+            self.assertEqual((target/'report.txt').read_text(), 'user archive')
+            self.assertTrue(exporter.verify(snapshot)['verified'])
+            self.assertEqual(remediation.portable_snapshots(root, False)['credential_files'], 0)
+
+
+class BoundedServiceLogs(unittest.TestCase):
+    def test_rotation_keeps_only_two_private_generations(self):
+        import service_logs
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'stdout.log'
+            for entry in ('first', 'second', 'third', 'fourth'):
+                service_logs.append(path, entry+'\n', max_bytes=8)
+            self.assertEqual(path.read_text(), 'fourth\n')
+            self.assertEqual(path.with_suffix('.log.1').read_text(), 'third\n')
+            self.assertEqual(path.with_suffix('.log.2').read_text(), 'second\n')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_redacts_before_the_bytes_reach_disk(self):
+        import service_logs
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'stdout.log'
+            stream = service_logs.LogStream(path)
+            for chunk in (b'Authorization: Basic example-test', b'-credential\n',
+                          b'password="another test credential"\nnormal message\n'):
+                stream.receive(chunk)
+            output = path.read_text()
+            self.assertNotIn('example-test-credential', output)
+            self.assertNotIn('another test credential', output)
+            self.assertIn('normal message', output)

@@ -14,7 +14,7 @@ import time
 ENV_KEY = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,127}\Z')
 SENSITIVE_SETTING = re.compile(r'(?:^|[-_])(?:password|passwd|token|secret|credential|api[-_]?key|private[-_]?key)(?:[-_]|$)', re.I)
 LABEL = re.compile(r'home\.artemlab\.[a-z0-9.-]{1,80}\Z')
-RESERVED = {'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'ARTEMLAB_SERVICE_DATA', 'ARTEMLAB_SERVICE_PORT'}
+RESERVED = {'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'ARTEMLAB_SERVICE_DATA', 'ARTEMLAB_SERVICE_PORT', 'ARTEMLAB_LOG_DIRECTORY'}
 
 def private_plist(path, *, owner=None):
     owner = os.getuid() if owner is None else owner
@@ -175,6 +175,11 @@ def main():
             time.sleep(2)
     write_state(path,'Подготовка завершена; передаём управление программе службы.')
     os.chdir(data['working_dir'])
+    log_directory = os.environ.get('ARTEMLAB_LOG_DIRECTORY')
+    if log_directory:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from service_logs import redirect
+        redirect(log_directory)
     env = dict(os.environ)
     env.update(extra)
     os.execve(command[0], command, env)
