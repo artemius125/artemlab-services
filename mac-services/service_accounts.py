@@ -31,7 +31,9 @@ def runtime_account(label, operator):
     if entry['operator'] != operator or not ROLE.fullmatch(name):
         raise ValueError('Неожиданный владелец учётной записи службы.')
     user = pwd.getpwnam(name)
-    if user.pw_uid != entry['uid'] or user.pw_gid != entry['gid'] or not 400 <= user.pw_uid < 500:
+    # The old range remains readable so upgrades can migrate existing records.
+    registered_id = user.pw_uid > 500 or 400 <= user.pw_uid < 500
+    if not registered_id or user.pw_uid != entry['uid'] or user.pw_gid != entry['gid']:
         raise ValueError('Системная учётная запись службы изменилась.')
     return user
 

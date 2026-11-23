@@ -2,6 +2,7 @@
 """Move the declared ArtemLab installations to dedicated local service accounts."""
 import argparse
 import fcntl
+import grp
 import os
 from pathlib import Path
 import plistlib
@@ -15,8 +16,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from install_state import atomic_write
-from service_accounts import REGISTRY, registrations
+from install_state import atomic_write, root_directory, sync_directory
+from service_accounts import REGISTRY, registrations, runtime_account
 
 JOBS = Path('/Library/LaunchDaemons')
 CONFIG = REGISTRY.with_name('Installation.plist')
@@ -35,16 +36,26 @@ def call(*args, check=True, timeout=25):
     return subprocess.run(args, capture_output=True, text=True, check=check, timeout=timeout)
 
 
-def account_number():
+def account_numbers():
     numbers = set()
     for path, attr in (('/Users', 'UniqueID'), ('/Groups', 'PrimaryGroupID')):
         data = call(DSCL, '.', '-list', path, attr).stdout
         numbers.update(int(row.split()[-1]) for row in data.splitlines() if row.split() and row.split()[-1].isdigit())
-    return next(uid for uid in range(400, 500) if uid not in numbers)
+    for uid in range(600, 60000):
+        if uid not in numbers and not id_in_search_path(pwd.getpwuid, uid) and not id_in_search_path(grp.getgrgid, uid):
+            yield uid
+
+
+def id_in_search_path(lookup, number):
+    try:
+        lookup(number)
+    except KeyError:
+        return False
+    return True
 
 
 def create_account(name, records):
-    uid = account_number()
+    uid = next(account_numbers())
     for path, key in (('/Groups/', 'PrimaryGroupID'), ('/Users/', 'UniqueID')):
         path += name
         if call(DSCL, '.', '-read', path, check=False).returncode == 0:
@@ -177,7 +188,6 @@ def wait_for_previous_exit(pid, port):
 def migrate(label, spec, owner):
     original_registry = registrations()
     if label in original_registry:
-        from service_accounts import runtime_account
         runtime_account(label, owner.pw_name)
         print('ALREADY_ISOLATED', label)
         return
@@ -264,20 +274,186 @@ def migrate(label, spec, owner):
         raise
 
 
+def role_paths(job, spec):
+    logdir = Path(job['EnvironmentVariables']['ARTEMLAB_LOG_DIRECTORY'])
+    if logdir.parent != spec['directory'] or not logdir.name.startswith('Isolated-Logs-'):
+        raise ValueError('Unexpected runtime log directory')
+    roots = [*spec['writable'], spec['directory']]
+    if spec['role'] == '_alvault':
+        roots.append(REGISTRY.parent/'VaultLink')
+    return roots
+
+
+def ownership_entries(roots, ids):
+    def fail(error):
+        raise error
+
+    seen = set()
+    for root in roots:
+        if not root.is_dir() or root.resolve() != root:
+            raise ValueError(f'Unexpected service directory: {root}')
+        for parent, dirs, files in os.walk(root, followlinks=False, onerror=fail):
+            for path in (Path(parent), *(Path(parent)/name for name in files)):
+                if path in seen:
+                    continue
+                seen.add(path)
+                info = path.lstat()
+                if info.st_uid in ids or info.st_gid in ids:
+                    yield path, info
+            # os.walk does not descend into symlink directories.
+            for name in dirs:
+                path = Path(parent)/name
+                if path.is_symlink():
+                    info = path.lstat()
+                    if info.st_uid in ids or info.st_gid in ids:
+                        yield path, info
+
+
+def move_ownership(roots, mapping, forbid=()):
+    entries = list(ownership_entries(roots, set(mapping) | set(forbid)))
+    if any(info.st_uid in forbid or info.st_gid in forbid for _, info in entries):
+        raise ValueError('A destination ID already owns files in the managed directories')
+    for path, original in entries:
+        if path.parent.resolve() != path.parent:
+            raise ValueError(f'Ownership path changed: {path}')
+        info = path.lstat()
+        if (info.st_dev, info.st_ino) != (original.st_dev, original.st_ino):
+            raise ValueError(f'Ownership inode changed: {path}')
+        uid = mapping.get(info.st_uid, info.st_uid)
+        gid = mapping.get(info.st_gid, info.st_gid)
+        if (uid, gid) != (info.st_uid, info.st_gid):
+            if info.st_mode & (stat.S_ISUID | stat.S_ISGID) and not stat.S_ISDIR(info.st_mode):
+                raise ValueError(f'Unexpected privileged file: {path}')
+            os.lchown(path, uid, gid)
+    return len(entries)
+
+
+def set_account_id(role, number, previous):
+    for record, key in ((f'/Groups/{role}', 'PrimaryGroupID'),
+                        (f'/Users/{role}', 'PrimaryGroupID'),
+                        (f'/Users/{role}', 'UniqueID')):
+        current = call(DSCL, '.', '-read', record, key).stdout.split()[-1]
+        if int(current) == number:
+            continue
+        if int(current) != previous:
+            raise ValueError(f'Unexpected numeric ID for {record} {key}')
+        call(DSCL, '.', '-change', record, key, current, str(number))
+    call('/usr/bin/dscacheutil', '-flushcache')
+    user = pwd.getpwnam(role)
+    if (user.pw_uid, user.pw_gid, grp.getgrnam(role).gr_gid) != (number, number, number):
+        raise ValueError(f'Directory Services did not confirm the new ID for {role}')
+
+
+def stop_roles(entries):
+    for entry in entries:
+        label = entry['label']
+        pid, loaded = running_pid(label)
+        if loaded:
+            call(LAUNCH, 'unload', str(JOBS/(label+'.plist')))
+        wait_for_previous_exit(pid, entry['port'])
+
+
+def start_roles(entries, id_key):
+    for entry in entries:
+        if entry['loaded']:
+            call(LAUNCH, 'load', str(JOBS/(entry['label']+'.plist')))
+        if entry['running']:
+            call(LAUNCH, 'start', entry['label'])
+            wait_for_job(entry['label'], entry[id_key], entry['port'])
+
+
+def recover_ids(journal, state):
+    entries = state['entries']
+    stop_roles(entries)
+    if state['moving']:
+        for entry in entries:
+            set_account_id(entry['role'], entry['old'], entry['new'])
+        for entry in entries:
+            move_ownership([Path(root) for root in entry['roots']], {entry['new']: entry['old']})
+        atomic_write(REGISTRY, plistlib.dumps(state['registry']), 0o644)
+    start_roles(entries, 'old')
+    journal.unlink()
+    sync_directory(journal.parent)
+
+
+def renumber(labels, specs, owner, journal):
+    registry = registrations()
+    entries = []
+    available = account_numbers()
+    for label in labels:
+        spec = specs[label]
+        role = runtime_account(label, owner.pw_name)
+        if role is None or role.pw_name != spec['role'] or role.pw_uid != role.pw_gid:
+            raise ValueError(f'Unexpected registered service account: {label}')
+        if role.pw_uid > 500:
+            print('SERVICE_ID_CURRENT', label, role.pw_uid, flush=True)
+            continue
+        job_path = JOBS/(label+'.plist')
+        info = job_path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o022:
+            raise ValueError(f'Unsafe launchd configuration: {label}')
+        job = plistlib.loads(job_path.read_bytes())
+        if job.get('UserName') != role.pw_name or job.get('GroupName') != role.pw_name:
+            raise ValueError(f'Unexpected launchd service account: {label}')
+        pid, loaded = running_pid(label)
+        entries.append(dict(label=label, role=role.pw_name, old=role.pw_uid, new=next(available),
+                            roots=[str(root) for root in role_paths(job, spec)],
+                            port=spec['port'], loaded=loaded, running=bool(pid)))
+    if not entries:
+        return
+    state = dict(entries=entries, registry=registry, moving=False)
+    atomic_write(journal, plistlib.dumps(state))
+    try:
+        stop_roles(entries)
+        # Validate destinations before changing any directory records or file owners.
+        for entry in entries:
+            move_ownership([Path(root) for root in entry['roots']], {}, (entry['new'],))
+        state = dict(state, moving=True)
+        atomic_write(journal, plistlib.dumps(state))
+        updated = dict(registry)
+        for entry in entries:
+            set_account_id(entry['role'], entry['new'], entry['old'])
+            count = move_ownership([Path(root) for root in entry['roots']], {entry['old']: entry['new']})
+            updated[entry['label']] = dict(registry[entry['label']], uid=entry['new'], gid=entry['new'])
+            print('SERVICE_ID_MOVED', entry['label'], entry['old'], entry['new'], count, flush=True)
+        atomic_write(REGISTRY, plistlib.dumps(updated), 0o644)
+        start_roles(entries, 'new')
+    except BaseException:
+        recover_ids(journal, plistlib.loads(journal.read_bytes()))
+        raise
+    journal.unlink()
+    sync_directory(journal.parent)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('labels', nargs='+')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--renumber', action='store_true', help='migrate already-isolated service IDs above 500')
+    mode.add_argument('--recover-ids', action='store_true', help='roll back an interrupted numeric-ID migration')
+    parser.add_argument('labels', nargs='*')
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit(77)
     owner = pwd.getpwnam(plistlib.loads(CONFIG.read_bytes())['UserName'])
     specs = standard_jobs(Path(owner.pw_dir))
-    if any(label not in specs for label in args.labels):
+    if not args.recover_ids and not args.labels:
+        parser.error('укажите задания launchd')
+    if args.recover_ids and args.labels:
+        parser.error('--recover-ids не принимает задания launchd')
+    if len(set(args.labels)) != len(args.labels) or any(label not in specs for label in args.labels):
         parser.error('служба отсутствует в профиле развёртывания')
     with ROLE_LOCK.open('a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for label in args.labels:
-            migrate(label, specs[label], owner)
+        journal = root_directory(ROLE_LOCK.parent)/'service-id-migration.plist'
+        if args.recover_ids:
+            recover_ids(journal, plistlib.loads(journal.read_bytes()))
+        elif journal.exists():
+            parser.error('запустите --recover-ids для завершения отката прерванной миграции')
+        elif args.renumber:
+            renumber(args.labels, specs, owner, journal)
+        else:
+            for label in args.labels:
+                migrate(label, specs[label], owner)
 
 
 if __name__ == '__main__':
