@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 static const char *ControlService = "ru.artemlab.ServiceDesk.Control.v3";
 static const char *ControlAccount = "control-key";
@@ -105,6 +107,150 @@ BOOL DeskVerifyControl(NSData *payload, NSData *mac) {
     delta |= digest[i] ^ given[i];
   return delta == 0;
 }
+BOOL DeskOperationIDValid(NSString *identity) {
+  return [identity isKindOfClass:[NSString class]] && [identity length] == 36 &&
+      [[NSPredicate predicateWithFormat:@"SELF MATCHES %@",
+          @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"]
+          evaluateWithObject:identity];
+}
+
+static BOOL LocalAddress(NSString *path, struct sockaddr_un *address) {
+  memset(address, 0, sizeof(*address));
+  const char *name = [path fileSystemRepresentation];
+  if (strlen(name) >= sizeof(address->sun_path)) return NO;
+  address->sun_family = AF_UNIX;
+  strcpy(address->sun_path, name);
+  return YES;
+}
+
+static BOOL TransferLocal(int fd, void *contents, size_t remaining, BOOL sendPacket) {
+  char *bytes = contents;
+  while (remaining) {
+    ssize_t n = sendPacket ? write(fd, bytes, remaining) : read(fd, bytes, remaining);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return NO;
+    bytes += n;
+    remaining -= n;
+  }
+  return YES;
+}
+
+BOOL DeskSendLocalPacket(int fd, NSData *data) {
+  if (![data length] || [data length] > 2000000) return NO;
+  uint32_t length = htonl([data length]);
+  return TransferLocal(fd,&length,sizeof(length),YES) &&
+      TransferLocal(fd,(void *)[data bytes],[data length],YES);
+}
+
+NSData *DeskReceiveLocalPacket(int fd, NSUInteger limit) {
+  uint32_t length;
+  if (!TransferLocal(fd,&length,sizeof(length),NO)) return nil;
+  length = ntohl(length);
+  if (!length || length > limit) return nil;
+  NSMutableData *data = [NSMutableData dataWithLength:length];
+  return TransferLocal(fd,[data mutableBytes],length,NO) ? data : nil;
+}
+
+NSFileHandle *DeskLocalListener(NSString *directory, NSString *name) {
+  NSString *path = [directory stringByAppendingPathComponent:name];
+  struct sockaddr_un address;
+  if (!LocalAddress(path,&address)) return nil;
+  struct stat st;
+  const char *socketPath = [path fileSystemRepresentation];
+  if (!lstat(socketPath,&st)) {
+    if (!S_ISSOCK(st.st_mode) || st.st_uid != getuid() || unlink(socketPath)) return nil;
+  } else if (errno != ENOENT) return nil;
+  int fd = socket(AF_UNIX,SOCK_STREAM,0);
+  if (fd < 0) return nil;
+  if (fcntl(fd,F_SETFD,FD_CLOEXEC) || bind(fd,(struct sockaddr *)&address,sizeof(address)) ||
+      chmod(socketPath,0600) || listen(fd,8)) {
+    close(fd);
+    return nil;
+  }
+  return [[[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES] autorelease];
+}
+
+static NSString *RemovalIntent(NSString *identity, NSString *route) {
+  if (!DeskOperationIDValid(identity) || (route && !DeskOperationIDValid(route))) return nil;
+  NSString *name = route ? [NSString stringWithFormat:@"Remove-%@-%@.plist",identity,route]
+                         : [NSString stringWithFormat:@"Remove-%@.plist",identity];
+  return [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/CloudPub Desk"]
+      stringByAppendingPathComponent:name];
+}
+
+BOOL DeskRemovalPending(NSString *identity, NSString *route) {
+  NSString *path = RemovalIntent(identity,route);
+  struct stat st;
+  return path && !lstat([path fileSystemRepresentation],&st) && S_ISREG(st.st_mode) &&
+      st.st_uid == getuid() && (st.st_mode & 0777) == 0600;
+}
+
+void DeskClearRemovalIntent(NSString *identity, NSString *route) {
+  if (DeskRemovalPending(identity,route))
+    unlink([RemovalIntent(identity,route) fileSystemRepresentation]);
+}
+
+static BOOL RecordRemovalIntent(NSString *identity, NSString *route, NSString *guid) {
+  NSString *path = RemovalIntent(identity,route);
+  if (!path) return NO;
+  if (DeskRemovalPending(identity,route)) {
+    NSDictionary *existing = [NSDictionary dictionaryWithContentsOfFile:path];
+    return [[existing objectForKey:@"provider_id"] isEqual:guid];
+  }
+  NSDictionary *record = [NSDictionary dictionaryWithObjectsAndKeys:
+      identity,@"publication",guid,@"provider_id",[NSDate date],@"recorded",nil];
+  NSData *bytes = [NSPropertyListSerialization dataFromPropertyList:record
+      format:NSPropertyListBinaryFormat_v1_0 errorDescription:NULL];
+  NSMutableData *buffer = [NSMutableData dataWithData:[[path stringByAppendingString:@".XXXXXX"] dataUsingEncoding:NSUTF8StringEncoding]];
+  [buffer increaseLengthBy:1];
+  char *pending = [buffer mutableBytes];
+  int fd = mkstemp(pending);
+  if (fd < 0) return NO;
+  BOOL ok = TransferLocal(fd,(void *)[bytes bytes],[bytes length],YES) &&
+      !fsync(fd) && !link(pending,[path fileSystemRepresentation]);
+  close(fd);
+  unlink(pending);
+  if (ok) {
+    int dir = open([[path stringByDeletingLastPathComponent] fileSystemRepresentation],O_RDONLY);
+    if (dir >= 0) { fsync(dir); close(dir); }
+  }
+  return ok;
+}
+
+static NSDictionary *SendCommand(NSString *path, NSData *encoded, NSString *identity) {
+  struct sockaddr_un address;
+  if (!LocalAddress(path,&address)) return nil;
+  for (int attempt=0; attempt<8; attempt++) {
+    int fd=socket(AF_UNIX,SOCK_STREAM,0);
+    if (fd<0) return nil;
+    int one=1;
+    setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one));
+    struct timeval timeout={3,0};
+    setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+    setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
+    uid_t uid; gid_t gid;
+    NSData *reply=nil;
+    BOOL connected=!connect(fd,(struct sockaddr *)&address,sizeof(address)) &&
+        !getpeereid(fd,&uid,&gid) && uid==getuid();
+    if (connected && DeskSendLocalPacket(fd,encoded)) reply=DeskReceiveLocalPacket(fd,20000);
+    close(fd);
+    if (!reply) break;
+    NSPropertyListFormat format;
+    id result=[NSPropertyListSerialization propertyListFromData:reply
+        mutabilityOption:NSPropertyListImmutable format:&format errorDescription:NULL];
+    if (![result isKindOfClass:[NSDictionary class]]) break;
+    if ([[result objectForKey:@"busy"] boolValue]) {
+      usleep(100000);
+      continue;
+    }
+    if ([[result objectForKey:@"nonce"] isEqual:identity]) return result;
+    break;
+  }
+  return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",
+      [NSNumber numberWithBool:YES],@"uncertain",identity,@"nonce",
+      @"Агент не подтвердил результат. Обновите состояние перед повтором команды.",@"message",nil];
+}
+
 NSDictionary *DeskSendControl(NSDictionary *request) {
   NSData *key = DeskEnsureControl() ? DeskControlKey() : nil;
   if (!key)
@@ -133,11 +279,15 @@ NSDictionary *DeskSendControl(NSDictionary *request) {
         dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
                                      @"Небезопасная папка управления.",
                                      @"message", nil];
-  CFUUIDRef uuid = CFUUIDCreate(NULL);
-  NSString *identity = (NSString *)CFUUIDCreateString(NULL, uuid);
-  CFRelease(uuid);
-  [identity autorelease];
+  NSString *identity=[request objectForKey:@"operation_id"];
+  if (identity && !DeskOperationIDValid(identity)) return nil;
+  if (!identity) {
+    CFUUIDRef uuid=CFUUIDCreate(NULL);
+    identity=[(NSString *)CFUUIDCreateString(NULL,uuid) autorelease];
+    CFRelease(uuid);
+  }
   NSMutableDictionary *payload = [[request mutableCopy] autorelease];
+  [payload removeObjectForKey:@"operation_id"];
   [payload setObject:identity forKey:@"nonce"];
   [payload setObject:[NSNumber
                          numberWithDouble:[[NSDate date] timeIntervalSince1970]]
@@ -164,6 +314,29 @@ NSDictionary *DeskSendControl(NSDictionary *request) {
       dataFromPropertyList:packet
                     format:NSPropertyListBinaryFormat_v1_0
           errorDescription:&error];
+  if ([[[NSProcessInfo processInfo] arguments]
+          containsObject:@"--control-selftest"]) {
+    [encoded
+        writeToFile:[NSHomeDirectory()
+                        stringByAppendingPathComponent:
+                            @"Servers/.Migration/control-test-packet.plist"]
+         atomically:YES];
+    chmod(
+        [[NSHomeDirectory() stringByAppendingPathComponent:
+                                @"Servers/.Migration/control-test-packet.plist"]
+            fileSystemRepresentation],
+        0600);
+  }
+  NSString *socket = [[dir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Command.sock"];
+  if (!lstat([socket fileSystemRepresentation],&st)) {
+    if (!S_ISSOCK(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 0777) != 0600) return nil;
+    NSDictionary *result = SendCommand(socket,encoded,identity);
+    if (!result) return nil;
+    NSMutableDictionary *direct = [[result mutableCopy] autorelease];
+    [direct setObject:[NSNumber numberWithBool:YES] forKey:@"direct"];
+    return direct;
+  }
+  if (errno != ENOENT) return nil;
   NSString *pending = [dir
       stringByAppendingPathComponent:[identity
                                          stringByAppendingString:@".pending"]];
@@ -190,19 +363,6 @@ NSDictionary *DeskSendControl(NSDictionary *request) {
   if (rename([pending fileSystemRepresentation],
              [path fileSystemRepresentation]))
     return nil;
-  if ([[[NSProcessInfo processInfo] arguments]
-          containsObject:@"--control-selftest"]) {
-    [encoded
-        writeToFile:[NSHomeDirectory()
-                        stringByAppendingPathComponent:
-                            @"Servers/.Migration/control-test-packet.plist"]
-         atomically:YES];
-    chmod(
-        [[NSHomeDirectory() stringByAppendingPathComponent:
-                                @"Servers/.Migration/control-test-packet.plist"]
-            fileSystemRepresentation],
-        0600);
-  }
   if (ALSystemTunnelMode())
     return [NSDictionary
         dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok",
@@ -293,7 +453,7 @@ BOOL DeskProfileTrusted(NSDictionary *profile) {
 
 NSDictionary *DeskSendControlWait(NSDictionary *request) {
   NSDictionary *sent = DeskSendControl(request);
-  if (![[sent objectForKey:@"ok"] boolValue])
+  if ([[sent objectForKey:@"direct"] boolValue] || ![[sent objectForKey:@"ok"] boolValue])
     return sent;
   NSString *dir = [NSHomeDirectory()
       stringByAppendingPathComponent:
@@ -389,8 +549,7 @@ OSStatus DeskStoreTunnelToken(NSString *account, NSString *token) {
   return result;
 }
 
-NSDictionary *DeskRemoveRemotePublication(NSDictionary *profile) {
-  NSString *route = [profile objectForKey:@"route"];
+static NSDictionary *ResolveRemovalProfile(NSDictionary *profile) {
   NSString *identity = [profile objectForKey:@"id"];
   for (NSDictionary *fresh in [NSArray
            arrayWithContentsOfFile:
@@ -401,10 +560,29 @@ NSDictionary *DeskRemoveRemotePublication(NSDictionary *profile) {
       profile = fresh;
       break;
     }
-  BOOL compatible =
-      [[profile objectForKey:@"adapter"] isEqual:@"personal-apps"] &&
+  return profile;
+}
+
+static BOOL PairedRemoval(NSDictionary *profile, NSString *route) {
+  return [[profile objectForKey:@"adapter"] isEqual:@"personal-apps"] &&
       ([route isEqual:@"1a084e3a-3220-4e57-a617-08bc793a3cfd"] ||
        [route isEqual:@"c3a3beee-1c80-4907-a729-72ff858d54da"]);
+}
+
+BOOL DeskPrepareRemoteRemoval(NSDictionary *original) {
+  NSDictionary *profile=ResolveRemovalProfile(original);
+  if (!DeskProfileTrusted(profile)) return NO;
+  NSString *route=[original objectForKey:@"route"];
+  BOOL paired=PairedRemoval(profile,route);
+  NSString *guid=paired ? route : [profile objectForKey:@"remoteGUID"];
+  return ![guid length] || RecordRemovalIntent([profile objectForKey:@"id"],paired ? route : nil,guid);
+}
+
+NSDictionary *DeskRemoveRemotePublication(NSDictionary *original) {
+  NSDictionary *profile=ResolveRemovalProfile(original);
+  NSString *route=[original objectForKey:@"route"];
+  NSString *identity=[profile objectForKey:@"id"];
+  BOOL compatible=PairedRemoval(profile,route);
   NSString *guid = compatible ? route : [profile objectForKey:@"remoteGUID"];
   if (!DeskProfileTrusted(profile))
     return [NSDictionary
@@ -415,6 +593,9 @@ NSDictionary *DeskRemoveRemotePublication(NSDictionary *profile) {
   if (![guid length])
     return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES]
                                        forKey:@"ok"];
+  if (!RecordRemovalIntent(identity,compatible ? route : nil,guid))
+    return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO],@"ok",
+        @"Не удалось сохранить намерение удалить адрес.",@"message",nil];
   NSString *account =
       [profile objectForKey:@"credentialID"] ?: [profile objectForKey:@"id"];
   const char *service = "ru.artemlab.CloudPubDesk.token";

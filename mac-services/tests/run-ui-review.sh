@@ -6,7 +6,7 @@ src=$(cd -- "$(dirname -- "$0")/.." && pwd)
 out=$(mktemp -d /tmp/artemlab-ui-review.XXXXXX)
 app="$out/ArtemLab Review.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-/usr/bin/clang -arch x86_64 -mmacosx-version-min=10.6 -isysroot /Developer/SDKs/MacOSX10.6.sdk -fobjc-exceptions -Wall -framework Cocoa -framework Security -framework ApplicationServices "$src/tests/maintenance-ui-test.m" "$src/workspace.m" "$src/tunnels.m" "$src/status_cell.m" "$src/flow-chart.m" "$src/control_shared.m" "$src/machine_keychain.m" -o "$app/Contents/MacOS/MacServers"
+/usr/bin/clang -arch x86_64 -mmacosx-version-min=10.6 -isysroot /Developer/SDKs/MacOSX10.6.sdk -fobjc-exceptions -Wall -framework Cocoa -framework Security -framework ApplicationServices "$src/tests/maintenance-ui-test.m" "$src/metrics_client.m" "$src/event_source.m" "$src/workspace.m" "$src/tunnels.m" "$src/status_cell.m" "$src/flow-chart.m" "$src/control_shared.m" "$src/machine_keychain.m" -o "$app/Contents/MacOS/MacServers"
 cp "$src/tunnel_readout.py" "$app/Contents/Resources/"
 /opt/local/bin/python3.12 - "$app" <<'PY'
 from pathlib import Path

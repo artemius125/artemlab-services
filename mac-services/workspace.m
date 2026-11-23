@@ -83,7 +83,7 @@ static NSString *WBytes(unsigned long long n) {
   resources = WText(@"CPU — · Память — · Время работы —", 14);
   [resources setFont:[NSFont boldSystemFontOfSize:14]];
   [resources setToolTip:@"CPU: 100% — одно ядро. Память: RSS "
-                        @"процесса.\nИстория собирается и при закрытом окне."];
+                        @"процесса."];
   [content addSubview:resources];
   runButton = [self button:@"Запустить" tag:10 parent:content];
   [self button:@"Перезапустить" tag:11 parent:content];
@@ -130,8 +130,10 @@ static NSString *WBytes(unsigned long long n) {
 
 }
 - (void)selectService {
-  NSString *next = [[owner workspaceSelection] objectForKey:@"label"];
-  if ([label isEqual:next]) {
+  NSDictionary *selection = [owner workspaceSelection];
+  NSString *next = [selection objectForKey:@"label"];
+  BOOL orphaned = [[selection objectForKey:@"orphaned"] boolValue];
+  if ([label isEqual:next] && [tabs isEnabledForSegment:0] == !orphaned) {
     [self updateHeader];
     return;
   }
@@ -144,6 +146,7 @@ static NSString *WBytes(unsigned long long n) {
 }
 - (void)updateHeader {
   NSDictionary *s = [owner workspaceSelection];
+  BOOL orphaned = [[s objectForKey:@"orphaned"] boolValue];
   BOOL running = [[s objectForKey:@"pid"] intValue] > 0;
   BOOL scheduled = [[s objectForKey:@"scheduled"] boolValue];
   BOOL protected =
@@ -151,7 +154,7 @@ static NSString *WBytes(unsigned long long n) {
       [[s objectForKey:@"label"] isEqual:@"home.artemlab.fail2ban"] || [[s objectForKey:@"label"] isEqual:@"home.artemlab.tunnel-agent"];
   [heading
       setStringValue:[s objectForKey:@"display_name"] ?: @"Выберите службу"];
-  [summary setStringValue:running ? @"Процесс запущен"
+  [summary setStringValue:orphaned ? @"Данные оставлены" : running ? @"Процесс запущен"
                                   : (scheduled && [[s objectForKey:@"loaded"]
                                                       boolValue]
                                          ? @"Ожидает автоматической проверки"
@@ -167,13 +170,19 @@ static NSString *WBytes(unsigned long long n) {
                    : @"Запустить"];
   BOOL backupScheduler =
       [[s objectForKey:@"label"] isEqual:@"home.artemlab.personal-apps-backup"];
-  [runButton setEnabled:s != nil && !backupScheduler];
+  [runButton setEnabled:s != nil && !backupScheduler && !orphaned];
+  [runButton setHidden:orphaned];
+  if (orphaned)
+    [tunnelAutoButton setHidden:YES];
   for (NSView *v in [content subviews])
-    if ([v isKindOfClass:[NSButton class]] && [(NSButton *)v tag] == 11)
-      [(NSButton *)v setEnabled:s != nil && !backupScheduler];
+    if ([v isKindOfClass:[NSButton class]] && [(NSButton *)v tag] == 11) {
+      [(NSButton *)v setEnabled:s != nil && !backupScheduler && !orphaned];
+      [v setHidden:orphaned];
+    }
   [resources
-      setStringValue:[NSString
-                         stringWithFormat:@"CPU %@%%     Память %@     "
+      setStringValue:orphaned
+          ? [NSString stringWithFormat:@"Последняя копия: %@", [s objectForKey:@"last_backup"] ?: @"—"]
+          : [NSString stringWithFormat:@"CPU %@%%     Память %@     "
                                           @"Работает %@     PID %@",
                                           [s objectForKey:@"cpu"] ?: @"—",
                                           WBytes([[s objectForKey:@"rss_kib"]
@@ -185,7 +194,13 @@ static NSString *WBytes(unsigned long long n) {
                                           [s objectForKey:@"pid"] ?: @"—"]];
   [autoButton setState:[[s objectForKey:@"enabled"] boolValue] ? NSOnState
                                                                : NSOffState];
-  [autoButton setHidden:scheduled || protected];
+  [autoButton setHidden:scheduled || protected || orphaned];
+  BOOL utility = [[s objectForKey:@"role"] isEqual:@"utility"];
+  if (utility) {
+    [connectButton setHidden:YES];
+    [openButton setHidden:YES];
+    [tunnelAutoButton setHidden:YES];
+  }
   [self layout];
 }
 - (void)selectTab:(id)sender {
@@ -241,7 +256,12 @@ static NSString *WBytes(unsigned long long n) {
                 [label isEqual:@"home.artemlab.task-tracker"] ||
                 [label isEqual:@"home.artemlab.repovault"] ||
                 [label hasPrefix:@"home.artemlab.user."];
+  BOOL orphaned = [[[owner workspaceSelection] objectForKey:@"orphaned"] boolValue];
+  [tabs setEnabled:!orphaned forSegment:0];
   [tabs setEnabled:copies forSegment:1];
+  [tabs setEnabled:!orphaned forSegment:2];
+  if (orphaned)
+    [tabs setSelectedSegment:1];
   [tabs
       setToolTip:
           copies
@@ -253,6 +273,11 @@ static NSString *WBytes(unsigned long long n) {
   [period setHidden:tab == 1];
   if (tab == 0) {
     [self button:@"Переименовать…" tag:25 parent:page];
+    if ([label isEqual:@"home.artemlab.resource-sampler"]) {
+      NSButton *history = [self button:@"Сохранять историю ресурсов и трафика на диск" tag:27 parent:page];
+      [history setButtonType:NSSwitchButton];
+      [history setEnabled:NO];
+    }
     connection = WText(@"Проверяем локальный сервер и соединение…", 13);
     [page addSubview:connection];
     metrics = WText(@"", 12);
@@ -380,6 +405,7 @@ static NSString *WBytes(unsigned long long n) {
     [[self toolButton:22]
         setFrame:NSMakeRect(309, connectionTop - 111, 198, 32)];
     [metrics setFrame:NSMakeRect(0, connectionTop - 141, pw, 25)];
+    [[self toolButton:27] setFrame:NSMakeRect(0, connectionTop - 109, pw, 30)];
     CGFloat bottom = 34;
     [chart setFrame:NSMakeRect(0, bottom, pw,
                                MAX(100, connectionTop - 147 - bottom))];
@@ -459,6 +485,10 @@ static NSString *WBytes(unsigned long long n) {
 - (void)request:(NSString *)action
          params:(NSDictionary *)params
        mutating:(BOOL)mutating {
+  if ([[[owner workspaceSelection] objectForKey:@"orphaned"] boolValue] &&
+      ![action isEqual:@"backups"] && ![action isEqual:@"verify"] &&
+      ![action isEqual:@"backup-now"])
+    return;
   if (mutating && mutation)
     return;
   if (mutating)
@@ -586,6 +616,11 @@ static NSString *WBytes(unsigned long long n) {
     NSDictionary *p =
         [publications count] ? [publications objectAtIndex:0] : nil;
     BOOL live = [[p objectForKey:@"connected"] boolValue];
+    BOOL utility = [[[owner workspaceSelection] objectForKey:@"role"] isEqual:@"utility"];
+    BOOL localOK = [[r objectForKey:@"health"] hasPrefix:@"Сервер отвечает"];
+    [connectButton setHidden:utility];
+    [openButton setHidden:utility];
+    if (utility) p = nil;
     [tunnelAutoButton setHidden:p == nil];
     [tunnelAutoButton setEnabled:!mutation];
     [tunnelAutoButton setState:[[p objectForKey:@"automatic"] boolValue]
@@ -599,10 +634,11 @@ static NSString *WBytes(unsigned long long n) {
                     [[r objectForKey:@"local_address"] length] ? @"Локально: "
                                                                : @"",
                     [r objectForKey:@"local_address"] ?: @"",
-                    p ? [NSString stringWithFormat:@"Интернет: %@\n%@",
-                                                   [p objectForKey:@"date"],
+                    p ? [NSString stringWithFormat:@"%@\n%@",
+                                                   localOK && !live ? @"Локально работает, внешний доступ недоступен"
+                                                                    : [NSString stringWithFormat:@"Интернет: %@",[p objectForKey:@"date"]],
                                                    [p objectForKey:@"url"]]
-                      : @"Внешний адрес не настроен"]];
+                      : (utility ? @"" : @"Внешний адрес не настроен")]];
     [connectButton
         setTitle:p ? (live ? @"Отключить адрес" : @"Подключить адрес")
                    : @"Добавить туннель…"];
@@ -640,7 +676,9 @@ static NSString *WBytes(unsigned long long n) {
              caption:@"Передача через CloudPub • КБ/с"];
     [feedback
         setStringValue:
-            @"История ресурсов и трафика — 30 дней. Пробелы — нет измерений."];
+            ([[r objectForKey:@"history_enabled"] boolValue]
+             ? @"История сохраняется каждые 5 минут. Срок хранения — 30 дней."
+             : @"Новые измерения доступны в памяти, пока работает сборщик.")];
     BOOL networkService = [[r objectForKey:@"port"] intValue] > 0;
     [period setHidden:NO];
     [chart setHidden:!networkService];
@@ -663,6 +701,12 @@ static NSString *WBytes(unsigned long long n) {
               : @"Локальный порт не задан. Состояние процесса и сообщения "
                 @"доступны в панели.\nПараметры запуска своей службы можно "
                 @"изменить в настройках.";
+      if ([label isEqual:@"home.artemlab.resource-sampler"]) {
+        explanation = @"С открытой панелью текущие измерения доступны в памяти. Круглосуточная история сохраняет сводку каждые 5 минут в течение 30 дней.";
+        NSButton *history = [self toolButton:27];
+        [history setState:[[r objectForKey:@"history_enabled"] boolValue] ? NSOnState : NSOffState];
+        [history setEnabled:!mutation];
+      }
       [connection setStringValue:explanation];
       [feedback setStringValue:@"Системные службы работают независимо от "
                                @"открытого окна панели."];
@@ -680,20 +724,20 @@ static NSString *WBytes(unsigned long long n) {
     for (int tag = 30; tag <= 33; tag++)
       [[self toolButton:tag] setEnabled:supported];
     NSDictionary *state = [r objectForKey:@"state"];
-    NSString *last = [state objectForKey:@"success_utc"] ?: @"ещё нет";
-    [backupInfo
-        setStringValue:
-            supported
-                ? [NSString
-                      stringWithFormat:
-                          @"Последняя успешная копия: %@\n%@\n%@",
-                          [r objectForKey:@"success_title"] ?: last,
-                          [[r objectForKey:@"policy"]
-                              objectForKey:@"destination"],
-                          [state objectForKey:@"error"]
-                              ?: @"Копии баз проверяются при создании; "
-                                 @"содержимое записей здесь не открывается."]
-                : [r objectForKey:@"message"]];
+    NSDictionary *policy = [r objectForKey:@"policy"];
+    NSString *device = [r objectForKey:@"same_device"]
+        ? ([[r objectForKey:@"same_device"] boolValue] ? @"На диске рабочих данных" : @"На отдельном диске")
+        : @"Диск не определён";
+    unsigned long long maxBytes = [[policy objectForKey:@"max_bytes"] unsignedLongLongValue];
+    NSString *limit = maxBytes ? WBytes(maxBytes) : @"без лимита";
+    NSString *details = [state objectForKey:@"error"] ?: [r objectForKey:@"message"];
+    [[self toolButton:30] setEnabled:supported && [[r objectForKey:@"data_present"] boolValue] &&
+        [[r objectForKey:@"destination_available"] boolValue]];
+    [backupInfo setStringValue:supported ?
+        [NSString stringWithFormat:@"Последняя успешная копия: %@\n%@ · %@ / %@\n%@\n%@",
+            [r objectForKey:@"success_title"] ?: @"ещё нет", device,
+            WBytes([[r objectForKey:@"destination_bytes"] unsignedLongLongValue]), limit,
+            [policy objectForKey:@"destination"], details] : [r objectForKey:@"message"]];
     [self tableViewSelectionDidChange:nil];
     if (!supported && [[r objectForKey:@"manage_url"] length]) {
       [[self toolButton:30] setTitle:@"Открыть RepoVault…"];
@@ -733,6 +777,15 @@ static NSString *WBytes(unsigned long long n) {
 - (void)tool:(NSButton *)sender {
   NSInteger tag = [sender tag];
   NSDictionary *s = [owner workspaceSelection];
+  if ([[s objectForKey:@"orphaned"] boolValue] && (tag < 30 || tag > 32))
+    return;
+  if (tag == 27) {
+    [sender setEnabled:NO];
+    [self request:@"set-history-policy"
+           params:[NSDictionary dictionaryWithObject:[NSNumber numberWithBool:[sender state] == NSOnState] forKey:@"enabled"]
+         mutating:YES];
+    return;
+  }
   if (tag == 10) {
     [owner workspaceAction:[[s objectForKey:@"pid"] intValue] > 0 ||
                                    ([[s objectForKey:@"scheduled"] boolValue] &&
@@ -879,7 +932,7 @@ static NSString *WBytes(unsigned long long n) {
   NSDictionary *p = [lastBackup objectForKey:@"policy"];
   if (!p)
     return;
-  settings = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 580, 305)
+  settings = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 580, 365)
                                          styleMask:NSTitledWindowMask
                                            backing:NSBackingStoreBuffered
                                              defer:NO];
@@ -889,14 +942,19 @@ static NSString *WBytes(unsigned long long n) {
                            tag:40
                         parent:v];
   [policyEnabled setButtonType:NSSwitchButton];
-  [policyEnabled setFrame:NSMakeRect(20, 250, 535, 26)];
+  [policyEnabled setFrame:NSMakeRect(20, 330, 535, 26)];
   [policyEnabled setState:[[p objectForKey:@"enabled"] boolValue] ? NSOnState
                                                                   : NSOffState];
+  policyArchiveOrphaned = [self button:@"Архивировать оставленные данные после снятия службы"
+                                      tag:44 parent:v];
+  [policyArchiveOrphaned setButtonType:NSSwitchButton];
+  [policyArchiveOrphaned setFrame:NSMakeRect(20, 297, 535, 26)];
+  [policyArchiveOrphaned setState:[[p objectForKey:@"archive_orphaned"] boolValue] ? NSOnState : NSOffState];
   NSTextField *l = WText(@"Частота", 12);
-  [l setFrame:NSMakeRect(20, 207, 140, 22)];
+  [l setFrame:NSMakeRect(20, 262, 140, 22)];
   [v addSubview:l];
   policyInterval =
-      [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, 203, 390, 28)
+      [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, 258, 390, 28)
                                   pullsDown:NO] autorelease];
   [policyInterval
       addItemsWithTitles:[NSArray arrayWithObjects:@"Каждый час",
@@ -915,10 +973,10 @@ static NSString *WBytes(unsigned long long n) {
                             indexOfObject:[p objectForKey:@"interval_hours"]]];
   [v addSubview:policyInterval];
   l = WText(@"Хранение", 12);
-  [l setFrame:NSMakeRect(20, 165, 140, 22)];
+  [l setFrame:NSMakeRect(20, 225, 140, 22)];
   [v addSubview:l];
   policyRetention =
-      [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, 161, 390, 28)
+      [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, 221, 390, 28)
                                   pullsDown:NO] autorelease];
   [policyRetention
       addItemsWithTitles:[NSArray arrayWithObjects:@"Все копии — без удаления",
@@ -932,13 +990,22 @@ static NSString *WBytes(unsigned long long n) {
       selectItemAtIndex:[days
                             indexOfObject:[p objectForKey:@"retention_days"]]];
   [v addSubview:policyRetention];
+  l = WText(@"Лимит, байт", 12);
+  [l setFrame:NSMakeRect(20, 182, 140, 22)];
+  [v addSubview:l];
+  policyLimit = [[[NSTextField alloc] initWithFrame:NSMakeRect(164, 182, 140, 22)] autorelease];
+  [policyLimit setStringValue:[[p objectForKey:@"max_bytes"] stringValue] ?: @"0"];
+  [v addSubview:policyLimit];
+  l = WText(@"0 — без лимита", 11);
+  [l setFrame:NSMakeRect(315, 182, 140, 22)];
+  [v addSubview:l];
   policyPath = WText([p objectForKey:@"destination"], 11);
   [policyPath setFrame:NSMakeRect(20, 111, 420, 40)];
   [v addSubview:policyPath];
   NSButton *choose = [self button:@"Выбрать…" tag:41 parent:v];
   [choose setFrame:NSMakeRect(442, 116, 115, 30)];
-  l = WText(@"Пропущенные копии создаются после включения.\nУдаление старых "
-            @"копий — только после успешной новой копии.",
+  l = WText(@"Старые копии удаляются по сроку после успешной новой.\n"
+            @"Когда лимит исчерпан, новые копии приостанавливаются.",
             11);
   [l setFrame:NSMakeRect(20, 57, 535, 42)];
   [v addSubview:l];
@@ -993,8 +1060,17 @@ static NSString *WBytes(unsigned long long n) {
                                          [NSNumber numberWithInt:30],
                                          [NSNumber numberWithInt:90],
                                          [NSNumber numberWithInt:365], nil];
+  long long maxBytes = 0;
+  NSScanner *scanner = [NSScanner scannerWithString:[policyLimit stringValue]];
+  if (![scanner scanLongLong:&maxBytes] || ![scanner isAtEnd] || maxBytes < 0) {
+    NSBeep();
+    [settings makeFirstResponder:policyLimit];
+    return;
+  }
   NSDictionary *p = [NSDictionary
       dictionaryWithObjectsAndKeys:
+          [NSNumber numberWithLongLong:maxBytes], @"max_bytes",
+          [NSNumber numberWithBool:[policyArchiveOrphaned state] == NSOnState], @"archive_orphaned",
           [NSNumber numberWithBool:[policyEnabled state] == NSOnState],
           @"enabled", [h objectAtIndex:[policyInterval indexOfSelectedItem]],
           @"interval_hours",

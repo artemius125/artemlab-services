@@ -1,7 +1,6 @@
 #import "event_source.h"
 #import "metrics_client.h"
 #import "control_shared.h"
-#import "publication_model.h"
 #import "service_name_dialog.h"
 #import "status_cell.h"
 #import "tunnels.h"
@@ -9,6 +8,63 @@
 #import <Cocoa/Cocoa.h>
 #include <sys/stat.h>
 static NSString *Root;
+static BOOL ALApplicationLabel(NSString *label) {
+  if ([label isEqual:@"home.artemlab.voice-journal"] ||
+      [label isEqual:@"home.artemlab.task-tracker"] ||
+      [label isEqual:@"home.artemlab.repovault"])
+    return YES;
+  NSString *prefix = @"home.artemlab.user.";
+  return [label hasPrefix:prefix] &&
+      DeskOperationIDValid([label substringFromIndex:[prefix length]]);
+}
+
+static NSString *ALServiceCommand(NSString *action, NSString *label, BOOL graphical) {
+  // All labels used in shell commands are restricted to the managed identifier alphabet.
+  NSCharacterSet *invalid = [[NSCharacterSet
+      characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789.-"] invertedSet];
+  if (![label length] || [label rangeOfCharacterFromSet:invalid].location != NSNotFound)
+    return @"Недопустимый идентификатор службы.";
+  NSString *helper = @"/usr/local/libexec/artemlab-services";
+  NSTask *task = [[[NSTask alloc] init] autorelease];
+  if (graphical) {
+    NSString *script = [NSString stringWithFormat:
+        @"do shell script \"%@ %@ %@\" with administrator privileges", helper, action, label];
+    [task setLaunchPath:@"/usr/bin/osascript"];
+    [task setArguments:[NSArray arrayWithObjects:@"-e", script, nil]];
+  } else {
+    [task setLaunchPath:@"/usr/bin/sudo"];
+    [task setArguments:[NSArray arrayWithObjects:helper, action, label, nil]];
+  }
+  NSPipe *errors = [NSPipe pipe];
+  if (graphical) {
+    [task setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
+    [task setStandardError:errors];
+  }
+  [task launch];
+  NSData *details = graphical ? [[errors fileHandleForReading] readDataToEndOfFile] : nil;
+  [task waitUntilExit];
+  if ([task terminationStatus] == 0)
+    return nil;
+  NSString *message = details ? [[[NSString alloc] initWithData:details encoding:NSUTF8StringEncoding] autorelease] : nil;
+  return [message length] ? message : @"Системная команда не завершилась.";
+}
+
+static NSString *ALDeleteApplication(NSString *label, BOOL graphical) {
+  if (!ALApplicationLabel(label))
+    return @"Выбранную службу нельзя удалить.";
+  NSArray *publications = ALRegisteredPublications();
+  if (!publications)
+    return @"Не удалось прочитать список туннелей.";
+  for (NSDictionary *publication in publications) {
+    if (![[publication objectForKey:@"serviceLabel"] isEqual:label])
+      continue;
+    NSDictionary *result = ALRemoveTunnel(publication);
+    if (![[result objectForKey:@"ok"] boolValue])
+      return [result objectForKey:@"message"] ?: @"Не удалось удалить связанный туннель.";
+  }
+  return ALServiceCommand(@"remove", label, graphical);
+}
+
 static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   NSTextField *f = [[[NSTextField alloc] initWithFrame:r] autorelease];
   [f setStringValue:s ?: @""];
@@ -46,17 +102,19 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   if (!mode)
     return;
   CGFloat width = [self bounds].size.width, available = MAX(140, width - 20);
-  CGFloat segment = floor((available - 10) / 2);
-  [mode setWidth:segment forSegment:0];
-  [mode setWidth:segment forSegment:1];
+  NSInteger count = [mode segmentCount];
+  CGFloat fontSizeForMode = 10.0;
+  [[mode cell] setFont:[NSFont systemFontOfSize:fontSizeForMode]];
+  NSDictionary *attributes = [NSDictionary dictionaryWithObject:[[mode cell] font]
+                                                          forKey:NSFontAttributeName];
+  CGFloat needed = 0;
+  for (NSInteger index = 0; index < count; index++)
+    needed += ceil([[mode labelForSegment:index] sizeWithAttributes:attributes].width) + 4;
+  CGFloat extra = MAX(0, floor((available - 12 - needed) / count));
+  for (NSInteger index = 0; index < count; index++)
+    [mode setWidth:ceil([[mode labelForSegment:index] sizeWithAttributes:attributes].width) + 4 + extra
+        forSegment:index];
   [mode sizeToFit];
-  CGFloat excess = [mode frame].size.width - available;
-  if (excess > 0) {
-    segment -= ceil(excess / 2);
-    [mode setWidth:segment forSegment:0];
-    [mode setWidth:segment forSegment:1];
-    [mode sizeToFit];
-  }
   NSRect frame = [mode frame];
   frame.origin = NSMakePoint(floor((width - frame.size.width) / 2), 9);
   [mode setFrame:frame];
@@ -101,10 +159,15 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   NSButton *editAuto, *editKeep, *advancedButton, *editPublish;
   NSView *editorAdvanced;
   NSString *editingID, *pendingServiceSelection, *pendingNewTunnel;
+  NSSegmentedControl *serviceActions;
+  NSString *tabSelection[3];
+  NSDictionary *lastStatus;
+  NSInteger displayedMode;
 }
 - (void)layoutNavigation;
 - (NSDictionary *)selected;
 - (void)changeMode:(id)sender;
+- (void)statusFinished:(NSDictionary *)result;
 - (void)action:(id)sender;
 - (void)showCreate:(id)sender;
 - (void)showEditor:(NSString *)label;
@@ -136,14 +199,10 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   if ([[[NSProcessInfo processInfo] arguments]
           containsObject:@"--authorize-control"]) {
     BOOL ok = DeskEnsureControl();
-    NSDictionary *engine = [NSDictionary
-        dictionaryWithContentsOfFile:
-            [NSHomeDirectory() stringByAppendingPathComponent:
-                                   @"Library/Application Support/CloudPub "
-                                   @"Desk/EngineState.plist"]];
-    if (ok && [[engine objectForKey:@"agent_pid"] intValue] > 0 &&
-        [[engine objectForKey:@"updated"] doubleValue] >
-            [[NSDate date] timeIntervalSince1970] - 90) {
+    NSDictionary *engine = ALEngineStatus();
+    ok = ok && [[engine objectForKey:@"agent_pid"] intValue] > 0 &&
+         [[engine objectForKey:@"updated"] doubleValue] > [[NSDate date] timeIntervalSince1970] - 90;
+    if (ok) {
       NSDictionary *r =
           DeskSendControlWait([NSDictionary dictionaryWithObject:@"refresh"
                                                           forKey:@"action"]);
@@ -162,8 +221,9 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
 
   CGFloat savedSidebar = [[NSUserDefaults standardUserDefaults]
       doubleForKey:@"ArtemLabSidebarWidth"];
-  if (savedSidebar < 190)
+  if (savedSidebar <= 0)
     savedSidebar = 250;
+  savedSidebar = MAX(savedSidebar,230);
   services = [NSArray new];
   operations = [NSOperationQueue new];
   [operations setMaxConcurrentOperationCount:1];
@@ -231,11 +291,11 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   [window setDelegate:self];
   mainMode = [[[NSSegmentedControl alloc]
       initWithFrame:NSMakeRect(0, 0, 254, 28)] autorelease];
-  [mainMode setSegmentCount:2];
-  [mainMode setLabel:@"Службы" forSegment:0];
+  [mainMode setSegmentCount:3];
+  [mainMode setLabel:@"Приложения" forSegment:0];
   [mainMode setLabel:@"Туннели" forSegment:1];
-  [mainMode setWidth:125 forSegment:0];
-  [mainMode setWidth:125 forSegment:1];
+  [mainMode setLabel:@"Служебные" forSegment:2];
+  [[mainMode cell] setFont:[NSFont systemFontOfSize:10]];
   [mainMode setSegmentStyle:NSSegmentStyleRounded];
   [mainMode setSelectedSegment:0];
   [mainMode setTarget:self];
@@ -276,17 +336,17 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   [table setDelegate:self];
   [scroll setDocumentView:table];
   [sidebar addSubview:scroll];
-  NSSegmentedControl *addRemove = [[[NSSegmentedControl alloc]
+  serviceActions = [[[NSSegmentedControl alloc]
       initWithFrame:NSMakeRect(10, 12, 84, 27)] autorelease];
-  [addRemove setSegmentCount:2];
-  [addRemove setLabel:@"＋" forSegment:0];
-  [addRemove setLabel:@"−" forSegment:1];
-  [[addRemove cell] setTrackingMode:NSSegmentSwitchTrackingMomentary];
-  [addRemove setTarget:self];
-  [addRemove setAction:@selector(addRemove:)];
-  [addRemove
-      setToolTip:@"Добавить или убрать службу.\nДанные и копии сохраняются."];
-  [sidebar addSubview:addRemove];
+  [serviceActions setSegmentCount:2];
+  [serviceActions setLabel:@"＋" forSegment:0];
+  [serviceActions setLabel:@"−" forSegment:1];
+  [[serviceActions cell] setTrackingMode:NSSegmentSwitchTrackingMomentary];
+  [serviceActions setTarget:self];
+  [serviceActions setAction:@selector(addRemove:)];
+  [serviceActions
+      setToolTip:@"Добавить или удалить приложение."];
+  [sidebar addSubview:serviceActions];
   status = Text(@"Обновление…", NSMakeRect(104, 14, 136, 20), 11);
   [status setAutoresizingMask:NSViewWidthSizable];
   [sidebar addSubview:status];
@@ -351,7 +411,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
     return;
   }
   NSDictionary *s = [self selected];
-  if (s && ALPromptServiceName([s objectForKey:@"label"],
+  if (s && ![[s objectForKey:@"orphaned"] boolValue] && ALPromptServiceName([s objectForKey:@"label"],
                                [s objectForKey:@"display_name"]))
     [self refresh:nil];
 }
@@ -359,11 +419,22 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   if ([mainMode selectedSegment] == 1) {
     [self changeMode:nil];
     [tunnelPane showEditor:YES];
-  } else
+  } else if ([mainMode selectedSegment] == 0)
     [self showCreate:nil];
 }
 - (void)changeMode:(id)sender {
-  BOOL tunnels = [mainMode selectedSegment] == 1;
+  NSInteger nextMode = [mainMode selectedSegment];
+  if (displayedMode != nextMode) {
+    if (displayedMode != 1) {
+      [tabSelection[displayedMode] release];
+      tabSelection[displayedMode] = [[[self selected] objectForKey:@"label"] copy];
+    }
+    displayedMode = nextMode;
+    statusUpdated = 0;
+    if (nextMode != 1 && lastStatus) [self statusFinished:lastStatus];
+  }
+  [serviceActions setHidden:nextMode == 2];
+  BOOL tunnels = nextMode == 1;
   if (tunnels && !tunnelPane) {
     tunnelPane = [TunnelPane new];
     [[tunnelPane view] setFrame:[serviceSplit frame]];
@@ -407,6 +478,8 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
 }
 - (void)workspaceCreateTunnel {
   NSDictionary *service = [[[self selected] copy] autorelease];
+  if ([[service objectForKey:@"orphaned"] boolValue])
+    return;
   [mainMode setSelectedSegment:1];
   [self changeMode:nil];
   [tunnelPane createForService:service];
@@ -414,7 +487,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
 - (CGFloat)splitView:(NSSplitView *)s
     constrainMinCoordinate:(CGFloat)p
                ofSubviewAt:(NSInteger)i {
-  return 190;
+  return 230;
 }
 - (CGFloat)splitView:(NSSplitView *)s
     constrainMaxCoordinate:(CGFloat)p
@@ -427,7 +500,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   CGFloat width = [s bounds].size.width, height = [s bounds].size.height;
   NSView *left = [[s subviews] objectAtIndex:0],
          *right = [[s subviews] objectAtIndex:1];
-  CGFloat sidebar = MAX(190, MIN([left frame].size.width, width - 650)),
+  CGFloat sidebar = MAX(230, MIN([left frame].size.width, width - 650)),
           splitDivider = [s dividerThickness];
   [left setFrame:NSMakeRect(0, 0, sidebar, height)];
   [right setFrame:NSMakeRect(sidebar + splitDivider, 0,
@@ -477,12 +550,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   NSAutoreleasePool *p = [NSAutoreleasePool new];
   NSDictionary *result = nil;
   @try {
-    if (![sender boolValue]) {
-      result = [NSDictionary dictionaryWithContentsOfFile:
-          [Root stringByAppendingPathComponent:@"Tools/Service-state.plist"]];
-    } else {
-      result = ALMetricsRequest(@"status", @"", nil);
-    }
+    result = ALMetricsRequest(@"status", @"", [NSDictionary dictionaryWithObject:sender forKey:@"refresh"]);
   } @catch (NSException *e) {
   }
   [self performSelectorOnMainThread:@selector(statusFinished:)
@@ -502,12 +570,17 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
     [status setStringValue:@"Нет свежих данных"];
     return;
   }
+  if (lastStatus != result) {
+    [lastStatus release];
+    lastStatus = [result retain];
+  }
   [status setStringValue:@"Обновление: 30 с"];
+  if ([mainMode selectedSegment] == 1) return;
   if (updated == statusUpdated && !pendingServiceSelection)
     return;
   statusUpdated = updated;
   NSString *selected = [(pendingServiceSelection
-                             ?: [[self selected] objectForKey:@"label"]) copy];
+                             ?: tabSelection[displayedMode] ?: [[self selected] objectForKey:@"label"]) copy];
   [selected autorelease];
   [services release];
   NSMutableArray *ordered = [NSMutableArray array];
@@ -526,7 +599,12 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   for (NSDictionary *s in next)
     if (![ordered containsObject:s])
       [ordered addObject:s];
-  services = [ordered copy];
+  NSMutableArray *visible = [NSMutableArray array];
+  for (NSDictionary *service in ordered) {
+    BOOL application = [[service objectForKey:@"role"] isEqual:@"application"];
+    if (application == (displayedMode == 0)) [visible addObject:service];
+  }
+  services = [visible copy];
   reloadingTable = YES;
   [table reloadData];
   NSInteger row = 0;
@@ -549,6 +627,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
     [table selectRowIndexes:[NSIndexSet indexSetWithIndex:row]
         byExtendingSelection:NO];
   reloadingTable = NO;
+  [serviceActions setEnabled:[[[self selected] objectForKey:@"removable"] boolValue] forSegment:1];
   if ([[[self selected] objectForKey:@"label"]
           isEqual:pendingServiceSelection]) {
     [pendingServiceSelection release];
@@ -562,7 +641,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
     }
   }
   [status setStringValue:@"Обновление: 30 с"];
-  if ([mainMode selectedSegment] == 0) {
+  if ([mainMode selectedSegment] != 1) {
     [workspace selectService];
     if (statusForced) [workspace reload:nil];
     else [workspace tick:nil];
@@ -571,22 +650,29 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)t {
   return [services count];
 }
+- (NSString *)serviceTitle:(NSDictionary *)service {
+  NSString *name = [service objectForKey:@"display_name"] ?: [service objectForKey:@"label"];
+  return [[service objectForKey:@"orphaned"] boolValue]
+      ? [name stringByAppendingString:@" · Данные оставлены"] : name;
+}
 - (NSDictionary *)serviceCell:(NSInteger)i {
   NSDictionary *s = [services objectAtIndex:i];
+  BOOL orphaned = [[s objectForKey:@"orphaned"] boolValue];
   BOOL running = [[s objectForKey:@"pid"] intValue] > 0;
   BOOL failed = !running && [[s objectForKey:@"last_exit"] length] > 0 &&
                 [[s objectForKey:@"last_exit"] intValue] != 0;
   BOOL waiting = !running && [[s objectForKey:@"loaded"] boolValue];
   return [NSDictionary
       dictionaryWithObjectsAndKeys:
-          [s objectForKey:@"display_name"] ?: [s objectForKey:@"label"],
-          @"name",
-          running   ? @"running"
+          [self serviceTitle:s], @"name",
+          orphaned ? @"orphaned"
+          : running   ? @"running"
           : failed  ? @"error"
           : waiting ? @"waiting"
                     : @"stopped",
           @"state",
-          running   ? @"Процесс запущен. Доступность сервера показана справа."
+          orphaned ? @"Оставленные данные доступны во вкладке «Копии»."
+          : running ? @"Процесс запущен. Доступность сервера показана справа."
           : failed  ? @"Последний запуск завершился с ошибкой."
           : waiting ? @"Ожидает запуска или расписания."
                     : @"Остановлена.",
@@ -599,8 +685,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
 }
 - (CGFloat)tableView:(NSTableView *)t heightOfRow:(NSInteger)i {
   return ALStatusRowHeight(
-      [[services objectAtIndex:i] objectForKey:@"display_name"]
-          ?: [[services objectAtIndex:i] objectForKey:@"label"],
+      [self serviceTitle:[services objectAtIndex:i]],
       [[[t tableColumns] objectAtIndex:0] width]);
 }
 
@@ -611,8 +696,14 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   return NO;
 }
 - (void)tableViewSelectionDidChange:(NSNotification *)n {
-  if (!reloadingTable)
+  if (!reloadingTable && displayedMode != 1) {
+    [tabSelection[displayedMode] release];
+    tabSelection[displayedMode] = [[[self selected] objectForKey:@"label"] copy];
+  }
+  if (!reloadingTable) {
+    [serviceActions setEnabled:[[[self selected] objectForKey:@"removable"] boolValue] forSegment:1];
     [workspace selectService];
+  }
 }
 - (void)render {
   [workspace updateHeader];
@@ -647,7 +738,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
                       ? [sender integerValue]
                       : [sender tag];
   NSDictionary *s = [self selected];
-  if (!s)
+  if (!s || (tag != 13 && [[s objectForKey:@"orphaned"] boolValue]))
     return;
   NSString *label = [s objectForKey:@"label"];
   if (tag == 14) {
@@ -667,22 +758,11 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   }
   if (changing)
     return;
-  NSArray *associated = [ALPublications(
-      [NSArray
-          arrayWithContentsOfFile:
-              [NSHomeDirectory() stringByAppendingPathComponent:
-                                     @"Library/Application Support/CloudPub "
-                                     @"Desk/Profiles.plist"]]
-          ?: [NSArray array])
-      filteredArrayUsingPredicate:[NSPredicate
-                                      predicateWithFormat:@"serviceLabel == %@",
-                                                          label]];
-  BOOL cleanup = NO;
   BOOL protected = [label isEqual:@"home.artemlab.cooling"] ||
                    [label isEqual:@"home.artemlab.fail2ban"] ||
                    [label isEqual:@"home.artemlab.personal-apps-backup"];
   if (tag == 13 || ((tag == 1 || tag == 2) && protected)) {
-    if (tag == 13 && protected) {
+    if (tag == 13 && ![[s objectForKey:@"removable"] boolValue]) {
       [self notice:@"Системная служба"
               text:@"Удаление охлаждения, защиты и общего планировщика копий "
                    @"из этой панели недоступно. При необходимости их можно "
@@ -690,29 +770,19 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
       return;
     }
     NSAlert *a = [[[NSAlert alloc] init] autorelease];
-    [a setMessageText:tag == 13 ? @"Убрать службу с Mac?"
+    [a setMessageText:tag == 13 ? @"Удалить приложение с Mac?"
                                 : @"Остановить системную службу?"];
     [a setInformativeText:
             tag == 13
-                ? @"Процесс остановится, регистрация launchd будет убрана. "
-                  @"Исходники, настройки, копии и данные сохранятся. Связанный "
-                  @"внешний адрес можно убрать вместе со службой."
+                ? [NSString stringWithFormat:
+                      @"«%@» будет удалено без восстановления: данные, настройки, "
+                      @"резервные копии и связанные туннели.", [s objectForKey:@"display_name"]]
                 : @"Это временно приостановит защиту, охлаждение или проверку "
                   @"копий. Настройка запуска при включении Mac сохранится."];
-    NSButton *linked = nil;
-    if (tag == 13 && [associated count]) {
-      linked = [[[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 450, 28)]
-          autorelease];
-      [linked setButtonType:NSSwitchButton];
-      [linked setTitle:@"Также убрать связанный туннель"];
-      [linked setState:NSOnState];
-      [a setAccessoryView:linked];
-    }
-    [a addButtonWithTitle:tag == 13 ? @"Убрать службу" : @"Продолжить"];
+    [a addButtonWithTitle:tag == 13 ? @"Удалить без восстановления" : @"Продолжить"];
     [a addButtonWithTitle:@"Отмена"];
     if ([a runModal] != NSAlertFirstButtonReturn)
       return;
-    cleanup = linked && [linked state] == NSOnState;
   }
   NSString *action = tag == 0    ? @"start"
                      : tag == 1  ? @"stop"
@@ -726,9 +796,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   changing = YES;
   [status setStringValue:@"Выполняется…"];
   NSDictionary *job = [NSDictionary
-      dictionaryWithObjectsAndKeys:label, @"label", action, @"action",
-                                   cleanup ? associated : [NSArray array],
-                                   @"publications", nil];
+      dictionaryWithObjectsAndKeys:label, @"label", action, @"action", nil];
   NSInvocationOperation *op =
       [[[NSInvocationOperation alloc] initWithTarget:self
                                             selector:@selector(changeService:)
@@ -736,95 +804,23 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   [operations addOperation:op];
 }
 - (void)changeService:(NSDictionary *)job {
-  NSAutoreleasePool *p = [NSAutoreleasePool new];
-  BOOL ok = NO;
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSString *error = nil;
   @try {
-    NSString *source = [NSString
-        stringWithFormat:
-            @"do shell script \"/usr/local/libexec/artemlab-services %@ %@\" "
-            @"with administrator privileges",
-            [job objectForKey:@"action"], [job objectForKey:@"label"]];
-    NSTask *t = [[[NSTask alloc] init] autorelease];
-    [t setLaunchPath:@"/usr/bin/osascript"];
-    [t setArguments:[NSArray arrayWithObjects:@"-e", source, nil]];
-    [t setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
-    [t setStandardError:[NSFileHandle fileHandleWithNullDevice]];
-    [t launch];
-    [t waitUntilExit];
-    ok = [t terminationStatus] == 0;
-    if (ok)
-      for (NSDictionary *publication in [job objectForKey:@"publications"]) {
-        NSMutableDictionary *request = [NSMutableDictionary
-            dictionaryWithObjectsAndKeys:@"stop", @"action",
-                                         [publication objectForKey:@"id"],
-                                         @"id", nil];
-        if ([publication objectForKey:@"route"])
-          [request setObject:[publication objectForKey:@"route"]
-                      forKey:@"route"];
-        NSDictionary *result = DeskSendControlWait(request);
-        if (![[result objectForKey:@"ok"] boolValue]) {
-          ok = NO;
-          break;
-        }
-        BOOL stopped = YES;
-        if (![publication objectForKey:@"route"]) {
-          stopped = NO;
-          for (int i = 0; i < 100; i++) {
-            NSDictionary *state = [NSDictionary
-                dictionaryWithContentsOfFile:
-                    [NSHomeDirectory()
-                        stringByAppendingPathComponent:
-                            @"Library/Application Support/CloudPub "
-                            @"Desk/EngineState.plist"]];
-            if (![[[[state objectForKey:@"profiles"]
-                    objectForKey:[publication objectForKey:@"id"]]
-                    objectForKey:@"running"] boolValue]) {
-              stopped = YES;
-              break;
-            }
-            usleep(100000);
-          }
-        }
-        if (!stopped || ![[DeskRemoveRemotePublication(publication)
-                            objectForKey:@"ok"] boolValue]) {
-          ok = NO;
-          break;
-        }
-        [request setObject:[NSNumber numberWithBool:YES]
-                    forKey:@"remoteRemoved"];
-        [request setObject:[publication objectForKey:@"route"]
-                               ? @"delete-publication"
-                               : @"delete-profile"
-                    forKey:@"action"];
-        BOOL removed = NO;
-        for (int n = 0; n < 12; n++) {
-          result = DeskSendControlWait(request);
-          if ([[result objectForKey:@"ok"] boolValue]) {
-            removed = YES;
-            break;
-          }
-          usleep(250000);
-        }
-        if (!removed) {
-          ok = NO;
-          break;
-        }
-      }
-  } @catch (NSException *e) {
+    NSString *action = [job objectForKey:@"action"], *label = [job objectForKey:@"label"];
+    error = [action isEqual:@"remove"] ? ALDeleteApplication(label, YES)
+                                       : ALServiceCommand(action, label, YES);
+  } @catch (NSException *exception) {
+    error = @"Не удалось выполнить системную команду.";
   }
-  [self performSelectorOnMainThread:@selector(changeFinished:)
-                         withObject:[NSNumber numberWithBool:ok]
-                      waitUntilDone:NO];
-  [p drain];
+  [self performSelectorOnMainThread:@selector(changeFinished:) withObject:error waitUntilDone:NO];
+  [pool drain];
 }
-- (void)changeFinished:(NSNumber *)ok {
+- (void)changeFinished:(NSString *)error {
   changing = NO;
-  [status setStringValue:[ok boolValue] ? @"Сохранено" : @"Не выполнено"];
-  if (![ok boolValue])
-    [self notice:@"Действие не выполнено"
-            text:@"Не все шаги завершились: проверьте службу и её туннель. Уже "
-                 @"выполненные шаги не откатывались, данные сохранены. Текущее "
-                 @"состояние будет перечитано."];
+  [status setStringValue:error ? @"Не выполнено" : @"Сохранено"];
+  if (error)
+    [self notice:@"Действие не завершено" text:error];
   [self refresh:nil];
 }
 - (void)preview:(id)sender {
@@ -850,6 +846,32 @@ int main(int argc, const char *argv[]) {
     int code = [[r objectForKey:@"ok"] boolValue] ? 0 : 1;
     [p drain];
     return code;
+  }
+  if (argc == 3 && (!strcmp(argv[1], "--delete-application") || !strcmp(argv[1], "--delete-tunnel"))) {
+    NSString *identity = [NSString stringWithUTF8String:argv[2]];
+    NSString *error = nil;
+    if (!strcmp(argv[1], "--delete-application")) {
+      error = ALDeleteApplication(identity, NO);
+    } else {
+      NSArray *publications = ALRegisteredPublications();
+      NSDictionary *selected = nil;
+      for (NSDictionary *publication in publications)
+        if ([[publication objectForKey:@"publicationID"] isEqual:identity])
+          selected = publication;
+      if (selected) {
+        NSDictionary *reply = ALRemoveTunnel(selected);
+        if (![[reply objectForKey:@"ok"] boolValue])
+          error = [reply objectForKey:@"message"] ?: @"Не удалось удалить туннель.";
+      } else if (!publications) {
+        error = @"Не удалось прочитать список туннелей.";
+      } else {
+        error = @"Туннель с этим идентификатором отсутствует.";
+      }
+    }
+    if (error)
+      fprintf(stderr, "%s\n", [error UTF8String]);
+    [p drain];
+    return error ? 1 : 0;
   }
   [NSApplication sharedApplication];
   Manager *m = [Manager new];

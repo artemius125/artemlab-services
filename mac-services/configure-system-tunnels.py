@@ -8,6 +8,7 @@ from pathlib import Path
 import plistlib
 import pwd
 import shutil
+import runpy
 import subprocess
 import tempfile
 import time
@@ -15,6 +16,20 @@ import time
 CONFIG=Path('/Library/Application Support/ArtemLab/Installation.plist')
 AGENT=Path('/Applications/Сервисы ArtemLab.app/Contents/Helpers/ArtemLab Tunnel Agent.app/Contents/MacOS/TunnelAgent')
 LABELS=('home.artemlab.tunnel-agent','home.artemlab.resource-sampler')
+
+# 5.4 keeps new samples in Telemetry.sqlite3. A WAL-mode archive creates
+# sidecars even for mode=ro graph queries. Let SQLite checkpoint and retire them.
+ARCHIVE_HISTORY = """
+from contextlib import closing
+from pathlib import Path
+import sqlite3, sys
+path = Path(sys.argv[1])
+if path.is_file():
+    with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, timeout=10)) as db:
+        if db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal':
+            if db.execute('PRAGMA journal_mode=DELETE').fetchone()[0] != 'delete':
+                raise RuntimeError('Could not finalize the legacy traffic archive')
+"""
 
 def run(*args,check=True):
     return subprocess.run(args,capture_output=True,timeout=20,check=check)
@@ -36,8 +51,52 @@ def aqua_process(user):
 def aqua(user,namespace,*args):
     if namespace:return run('/bin/launchctl','bsexec',namespace,'/usr/bin/sudo','-u',user.pw_name,'/bin/launchctl',*args,check=False)
 
+def wait_for_services(user, started):
+    # Read the user-owned sockets/modules with ordinary service-account privileges.
+    # A fresh reply and matching launchd PID exclude stale files or an old controller.
+    probe = """
+from pathlib import Path
+import sys
+home = Path(sys.argv[1])
+sys.path.insert(0, str(home / 'Servers/Tools'))
+import desk_data
+support = home / 'Library/Application Support/CloudPub Desk'
+engine = desk_data.engine_status(support)
+status = desk_data.live_snapshot('Metrics.sock', support, {'action':'status'})
+agent = next((row for row in status.get('services', [])
+              if row.get('label') == 'home.artemlab.tunnel-agent'), {})
+pid = engine.get('agent_pid', 0)
+ok = (pid > 1 and pid == agent.get('pid') and status.get('ok')
+      and status.get('updated', 0) >= float(sys.argv[2]))
+sys.exit(0 if ok else 1)
+"""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            result = subprocess.run(
+                ['/opt/local/bin/python3.12', '-IB', '-c', probe, user.pw_dir, str(started)],
+                user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+                env={'HOME': user.pw_dir, 'PATH': '/opt/local/bin:/usr/bin:/bin'},
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        if result.returncode == 0:
+            return
+        time.sleep(.25)
+    raise RuntimeError('Controller or metrics service did not answer a live status request')
+
+
+def rollback_folder(folder):
+    root = Path('/var/root/artemlab-security-backups').resolve(strict=True)
+    directory = folder.resolve(strict=True)
+    if directory.parent != root or directory.stat().st_uid != 0 or directory.stat().st_mode & 0o077:
+        raise ValueError('Private root-owned installation rollback required')
+    return directory
+
+
 def activate(previous_install):
-    previous_install=previous_install.resolve()
+    previous_install=rollback_folder(previous_install)
     if previous_install.stat().st_uid!=0 or not(previous_install/'Сервисы ArtemLab.app').is_dir():raise ValueError('Root-owned installation rollback required')
     settings=plistlib.loads(CONFIG.read_bytes());user=pwd.getpwnam(settings['UserName']);home=Path(user.pw_dir)
     if user.pw_uid<500:raise ValueError('Regular service user required')
@@ -72,6 +131,11 @@ def activate(previous_install):
             if not any(p.endswith('/TunnelAgent') for p in processes):break
             time.sleep(.2)
         else:raise RuntimeError('Old controller still running')
+        subprocess.run(
+            ['/opt/local/bin/python3.12', '-IB', '-c', ARCHIVE_HISTORY,
+             str(support/'Statistics/History.sqlite3')],
+            user=user.pw_uid, group=user.pw_gid, extra_groups=[], check=True, timeout=20,
+        )
         settings['TunnelMode']='System';atomic(CONFIG,plistlib.dumps(settings))
         common={'UserName':user.pw_name,'RunAtLoad':True,'Umask':63,'EnvironmentVariables':{'HOME':str(home),'PATH':'/opt/local/bin:/usr/bin:/bin','LANG':'en_US.UTF-8'},'StandardOutPath':'/dev/null'}
         jobs=[dict(common,Label=LABELS[0],ProgramArguments=[str(AGENT)],KeepAlive=True,ThrottleInterval=15,ExitTimeOut=5,SessionCreate=True,StandardErrorPath=str(home/'Servers/Logs/tunnel-controller.log')),
@@ -81,19 +145,13 @@ def activate(previous_install):
             path=Path('/Library/LaunchDaemons')/(job['Label']+'.plist')
             run('/bin/launchctl','unload',str(path),check=False)
             atomic(path,plistlib.dumps(job));run('/bin/launchctl','load','-w',str(path))
-        for _ in range(60):
-            try:state=plistlib.loads((support/'EngineState.plist').read_bytes())
-            except (OSError,ValueError):state={}
-            try:metrics=plistlib.loads((home/'Servers/Tools/Service-state.plist').read_bytes())
-            except (OSError,ValueError):metrics={}
-            if state.get('updated',0)>started and state.get('agent_pid',0)>1 and metrics.get('updated',0)>started and (support/'Metrics.sock').is_socket():break
-            time.sleep(.25)
-        else:raise RuntimeError('System controller did not publish a fresh heartbeat')
+        wait_for_services(user, started)
     except BaseException:
         restore(rollback);raise
     print('SYSTEM_TUNNELS_ACTIVE; ROLLBACK',rollback)
 
 def restore(folder):
+    folder=rollback_folder(folder)
     state=plistlib.loads((folder/'State.plist').read_bytes());user=pwd.getpwnam(state['user']);home=Path(user.pw_dir);namespace=aqua_process(user)
     for label in LABELS:
         path=Path('/Library/LaunchDaemons')/(label+'.plist');run('/bin/launchctl','unload',str(path),check=False)
@@ -110,6 +168,11 @@ def restore(folder):
     os.setegid(user.pw_gid);os.seteuid(user.pw_uid)
     try:atomic(home/'Library/Application Support/CloudPub Desk/Profiles.plist',content,0o600)
     finally:os.seteuid(0);os.setegid(0)
+    install_snapshot = Path(state['previous_install'])
+    manifest = install_snapshot / 'Installed-files.plist'
+    if manifest.is_file():
+        restore_files = runpy.run_path(str(Path(__file__).with_name('install-unified.py')))['restore_files']
+        restore_files(install_snapshot, plistlib.loads(manifest.read_bytes()), user)
     # Reload only after restoring the matching application, config and profiles.
     for label in LABELS:
         if (folder/(label+'.daemon.plist')).exists():

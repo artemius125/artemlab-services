@@ -308,7 +308,6 @@
   else
     [profiles addObject:profile];
   [self persist];
-  [self profilesChanged];
   return [NSDictionary
       dictionaryWithObjectsAndKeys:
           [NSNumber numberWithBool:YES], @"ok",
@@ -338,7 +337,6 @@
   // shared token.
   [profiles removeObjectIdenticalTo:found];
   [self persist];
-  [self profilesChanged];
   return [NSDictionary dictionaryWithObjectsAndKeys:
                            [NSNumber numberWithBool:YES], @"ok",
                            @"Профиль удалён. Локальная служба не изменялась.",

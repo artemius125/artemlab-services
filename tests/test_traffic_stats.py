@@ -25,23 +25,25 @@ class TrafficTests(unittest.IsolatedAsyncioTestCase):
  def test_snapshot_contains_only_operational_fields(self):
   connector=c.Connector(CFG,8787,True);result=stats.snapshot(connector)
   self.assertNotIn('token',repr(result));self.assertEqual(result['default']['bytes_in'],0)
- def test_private_atomic_file_and_invalid_path_rejection(self):
+ async def test_live_socket_reports_changes_without_creating_telemetry_files(self):
+  import struct
   with tempfile.TemporaryDirectory()as tmp,patch.dict(os.environ,{'HOME':tmp}):
-   stats.save(CFG['agent_id'],{},1.0)
-   p=Path(tmp)/'Library/Application Support/CloudPub Desk/Statistics'/(CFG['agent_id']+'.plist')
-   self.assertEqual(p.stat().st_mode&0o777,0o600);self.assertEqual(plistlib.loads(p.read_bytes())['routes'],{})
-   self.assertNotIn(CFG['token'],p.read_text())
-   with self.assertRaises(ValueError):stats.save('../../escape',{},1.0)
-
- def test_unchanged_snapshot_is_not_rewritten_but_heartbeat_and_changes_are(self):
-  with tempfile.TemporaryDirectory()as tmp,patch.dict(os.environ,{'HOME':tmp}):
-   rows={'default':{'local_port':8787,'connections':0,'bytes_in':0,'bytes_out':0,'active':0}}
-   with patch.object(stats.time,'time',return_value=100.):stats.save(CFG['agent_id'],rows,1.)
-   p=Path(tmp)/'Library/Application Support/CloudPub Desk/Statistics'/(CFG['agent_id']+'.plist');first=p.read_bytes()
-   with patch.object(stats.time,'time',return_value=102.),patch.object(stats.tempfile,'mkstemp',side_effect=AssertionError('idle rewrite')):stats.save(CFG['agent_id'],rows,1.)
-   self.assertEqual(p.read_bytes(),first)
-   with patch.object(stats.time,'time',return_value=131.):stats.save(CFG['agent_id'],rows,1.)
-   self.assertEqual(plistlib.loads(p.read_bytes())['updated'],131.)
-   rows['default']['bytes_in']=12
-   with patch.object(stats.time,'time',return_value=132.):stats.save(CFG['agent_id'],rows,1.)
-   self.assertEqual(plistlib.loads(p.read_bytes())['routes']['default']['bytes_in'],12)
+   base=Path(tmp)/'Library/Application Support/CloudPub Desk'
+   base.mkdir(parents=True,mode=0o700)
+   calls=[]
+   def report():
+    calls.append(True)
+    return {'requests':len(calls)}
+   async with stats.serve(report):
+    path=base/f'W{os.getpid()}.sock'
+    self.assertEqual(path.stat().st_mode&0o777,0o600)
+    await asyncio.sleep(.05)
+    self.assertEqual(calls,[])
+    for count in (1,2):
+     reader,writer=await asyncio.open_unix_connection(path)
+     size,=struct.unpack('!I',await reader.readexactly(4))
+     self.assertEqual(plistlib.loads(await reader.readexactly(size)),{'requests':count})
+     writer.close()
+     await writer.wait_closed()
+    self.assertEqual(list(base.iterdir()),[path])
+   self.assertEqual(list(base.iterdir()),[])

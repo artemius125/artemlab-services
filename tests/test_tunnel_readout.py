@@ -1,11 +1,15 @@
 """Rates must not double-count ports, bridge gaps, or bridge worker sessions."""
 import importlib.util
 import plistlib
+import runpy
 import sqlite3
+import subprocess
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0,str(Path(__file__).parents[1] / "mac-services"))
 spec = importlib.util.spec_from_file_location('tunnel_readout', Path(__file__).parents[1] / 'mac-services/tunnel_readout.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -13,6 +17,34 @@ IDENTITY = '12345678-1234-1234-1234-123456789ABC'
 
 
 class TunnelReadoutTests(unittest.TestCase):
+    def test_archived_wal_survives_upgrade_and_graph_reads_leave_no_sidecars(self):
+        installer = Path(__file__).parents[1] / 'mac-services/configure-system-tunnels.py'
+        migrate = runpy.run_path(str(installer))['ARCHIVE_HISTORY']
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'History.sqlite3'
+            command = [sys.executable, '-IB', '-c', migrate, str(path)]
+            subprocess.run(command, check=True)
+            self.assertFalse(path.exists())
+            # Simulate a prior worker exiting with committed rows still in the WAL.
+            writer = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('PRAGMA journal_mode=WAL')
+db.execute('CREATE TABLE samples(profile,t,session,port,connections,bytes_in,bytes_out)')
+db.execute('INSERT INTO samples VALUES(?,100,1,8787,3,400,800)', (sys.argv[2],))
+db.commit()
+os._exit(0)
+"""
+            subprocess.run([sys.executable, '-IB', '-c', writer, str(path), IDENTITY], check=True)
+            self.assertGreater(Path(str(path)+'-wal').stat().st_size, 0)
+            subprocess.run(command, check=True)
+            modified = path.stat().st_mtime_ns
+            subprocess.run(command, check=True)
+            self.assertEqual(list(module.sqlite_rows(path, IDENTITY, None, 0, 1000)),
+                             [(100, 1, 8787, 3, 400, 800)])
+            self.assertEqual(path.stat().st_mtime_ns, modified)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_routes_sum_and_reset_or_gap_do_not_count(self):
         with tempfile.TemporaryDirectory() as temporary:
             support = Path(temporary)
@@ -43,10 +75,11 @@ class TunnelReadoutTests(unittest.TestCase):
             from datetime import datetime
             stamp = datetime.fromtimestamp(now-10).strftime('%Y-%m-%d %H:%M:%S')
             old = datetime.fromtimestamp(now-4000).strftime('%Y-%m-%d %H:%M:%S')
-            state = {'profiles': {IDENTITY: {'log': old + ' old event\n' + stamp + ' token=secret Bearer hidden'}}}
-            (support / 'EngineState.plist').write_bytes(plistlib.dumps(state))
+            (support / 'Events').mkdir()
+            (support / 'Events' / (IDENTITY+'.log')).write_text(old + ' old event\n' + stamp + ' current token=secret Bearer hidden')
             result = module.readout(IDENTITY, 1, support, now)
             self.assertNotIn('old event', result['log'])
+            self.assertIn('current', result['log'])
             self.assertNotIn('secret', result['log'])
             self.assertNotIn('hidden', result['log'])
             self.assertEqual(result['series'], [])

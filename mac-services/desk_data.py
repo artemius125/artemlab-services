@@ -7,20 +7,66 @@ from contextlib import closing
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 import hashlib,json,os,plistlib,re,sqlite3,sys,uuid,shutil,fcntl
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from service_catalog import APPLICATIONS, LABELS, PORTS, URLS
+
 ROOT=Path.home()/'Servers'
+JOBS=Path('/Library/LaunchDaemons')
 SUPPORT=Path.home()/'Library/Application Support/CloudPub Desk'
 VAULT=Path.home()/'Library/Application Support/ArtemLab/RepoVault'
 VAULT_COPIES=Path('/Shared Items/Backups/GitHub')
 TZ=ZoneInfo('Europe/Moscow')
-APPS={'home.artemlab.voice-journal':('journal','Voice Journal','journal.sqlite3'),
-      'home.artemlab.task-tracker':('tasks','Task Tracker','spisok.sqlite3'),
-      'home.artemlab.repovault':('vault','','vault.sqlite3')}
-URLS={'journal':'https://serenely-prospering-planthopper.cloudpub.ru','tasks':'https://impolitely-believable-accentor.cloudpub.ru','vault':'https://stunningly-emulated-kestrel.cloudpub.ru'}
+APPS = {label: (app['id'],app['folder'],app['databases'][0]) for label,app in APPLICATIONS.items()}
 def read_plist(path,maximum=2_000_000):
     with open(path,'rb')as f:
         data=f.read(maximum+1)
     if len(data)>maximum:raise ValueError('Файл слишком большой.')
     return plistlib.loads(data)
+def live_snapshot(name, support=SUPPORT, request=None, timeout=.35):
+    import socket
+    import stat
+    import struct
+
+    path = support / name
+    info = path.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('Unsafe statistics socket')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(timeout)
+        client.connect(str(path))
+        if request is not None:
+            encoded = plistlib.dumps(request, fmt=plistlib.FMT_BINARY)
+            client.sendall(struct.pack('!I', len(encoded)) + encoded)
+        with client.makefile('rb') as stream:
+            head = stream.read(4)
+            if len(head) != 4:
+                raise ValueError('Incomplete statistics reply')
+            length, = struct.unpack('!I', head)
+            if not 0 < length <= 2_000_000:
+                raise ValueError('Statistics reply exceeds limit')
+            result = plistlib.loads(stream.read(length))
+            if not isinstance(result, dict):
+                raise ValueError('Invalid statistics reply')
+            return result
+
+
+def engine_status(support=SUPPORT):
+    try:
+        return live_snapshot('Engine.sock', support)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return {}
+
+
+def worker_status(pid, support=SUPPORT):
+    if type(pid) is not int or pid <= 0:
+        return {}
+    try:
+        result = live_snapshot(f'W{pid}.sock', support)
+        return result if result.get('worker_pid') == pid else {}
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return {}
+
+
 def service_display_name(label,fallback):
     try:names=read_plist(ROOT/'Tools/Service-names.plist')
     except (OSError,ValueError):names={}
@@ -29,7 +75,7 @@ def service_display_name(label,fallback):
 
 def metadata(label):
     if not re.fullmatch(r'home\.artemlab\.[a-z0-9.-]{1,80}',label):raise ValueError('Неизвестная служба.')
-    job=Path('/Library/LaunchDaemons')/(label+'.plist')
+    job=JOBS/(label+'.plist')
     d=read_plist(job)if job.exists()else{}
     if label in APPS:
         kind,folder,db=APPS[label];base=ROOT/folder if folder else VAULT
@@ -65,7 +111,7 @@ def backup_path(meta,name):
         if not path.is_symlink()and path.is_dir()and path.resolve().parent==base.resolve():return path
     raise ValueError('Копия недоступна.')
 def verify_backup(meta,params):
-    folder=backup_path(meta,params.get('snapshot',''));files=['journal.sqlite3','journal.agent.sqlite3']if meta['kind']=='journal'else['spisok.sqlite3']
+    folder=backup_path(meta,params.get('snapshot',''));files=APPLICATIONS[LABELS[meta['kind']]]['databases']
     counts=[]
     for name in files:
         path=folder/name
@@ -108,18 +154,17 @@ def publications(meta,params):
     except FileNotFoundError:profiles=[]
     try:urls=read_plist(SUPPORT/'CurrentURLs.plist')
     except FileNotFoundError:urls={}
-    try:states=read_plist(SUPPORT/'EngineState.plist').get('profiles',{})
-    except FileNotFoundError:states={}
+    states=engine_status(SUPPORT).get('profiles',{})
     kind=meta['kind'];rows=[]
-    port={'journal':8787,'tasks':8788,'vault':18443}.get(kind,int(meta['job'].get('EnvironmentVariables',{}).get('ARTEMLAB_SERVICE_PORT',0)))
+    port=PORTS.get(kind,int(meta['job'].get('EnvironmentVariables',{}).get('ARTEMLAB_SERVICE_PORT',0)))
     for p in profiles:
         adapter=p.get('adapter');matches=adapter=='personal-apps'and kind in('journal','tasks')or adapter=='repovault'and kind=='vault'or not adapter and (p.get('serviceLabel')==meta['job'].get('Label') if p.get('serviceLabel') else p.get('port')==port and port>0)
         if not matches:continue
         route_guid='1a084e3a-3220-4e57-a617-08bc793a3cfd'if kind=='journal'else'c3a3beee-1c80-4907-a729-72ff858d54da'if kind=='tasks'else''
         if adapter=='personal-apps'and route_guid in p.get('removedRoutes',[]):continue
-        identity=p['id'];statpath=SUPPORT/'Statistics'/(identity+'.plist')
-        try:st=read_plist(statpath);live=__import__('time').time()-st['updated']<90 and any(r.get('connected')for r in st.get('routes',{}).values()if r.get('local_port')==port)
-        except (OSError,ValueError,KeyError):live=False
+        identity=p['id']
+        st=worker_status(states.get(identity,{}).get('worker_pid'),SUPPORT)
+        live=any(r.get('connected') for r in st.get('routes',{}).values() if r.get('local_port')==port)
         url=URLS.get(kind,urls.get(identity,''));state=states.get(identity,{})
         status='Подключено'if live else state.get('status','Отключено')
         if adapter=='personal-apps'and not live:status='Отключено'if('1a084e3a-3220-4e57-a617-08bc793a3cfd'if kind=='journal'else'c3a3beee-1c80-4907-a729-72ff858d54da')in p.get('disabledRoutes',[])else'Соединение ещё не установлено'
@@ -151,7 +196,7 @@ def restore_data(meta,params):
     # This function never changes services or credentials.
     if meta['kind']not in('journal','tasks'):raise ValueError('Нет поддерживаемого формата восстановления.')
     verify_backup(meta,params)
-    folder=backup_path(meta,params.get('snapshot',''));files=['journal.sqlite3','journal.agent.sqlite3']if meta['kind']=='journal'else['spisok.sqlite3']
+    folder=backup_path(meta,params.get('snapshot',''));files=APPLICATIONS[LABELS[meta['kind']]]['databases']
     tools=ROOT/'Tools';tools.mkdir(parents=True,exist_ok=True,mode=0o700)
     sys.path.insert(0,str(Path(__file__).resolve().parent));import backup as backup_module
     previous_root=backup_module.ROOT;backup_module.ROOT=ROOT
@@ -161,9 +206,17 @@ def restore_data(meta,params):
         with contextlib.redirect_stdout(io.StringIO()):safety=backup_module.backup(meta['kind'])
         staging=meta['base']/'Data'/('.restore-'+str(uuid.uuid4()));staging.mkdir(mode=0o700)
         replaced=[]
+        mirror=meta['base']/'Data'/'entries'
+        mirror_archive=mirror.with_name('.entries-before-restore-'+str(uuid.uuid4()))
+        archived_mirror=False
         try:
             for name in files:
                 shutil.copyfile(folder/name,staging/name);os.chmod(staging/name,0o600)
+            if meta['kind']=='journal':
+                with closing(sqlite3.connect(staging/'journal.sqlite3'))as db, db:
+                    pending=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='markdown_pending'").fetchone()
+                    if pending:
+                        db.execute('INSERT OR IGNORE INTO markdown_pending SELECT id FROM entries')
             for name in files:
                 with closing(database(staging/name))as check:
                     if check.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise ValueError('Проверка подготовленных файлов не пройдена.')
@@ -172,7 +225,12 @@ def restore_data(meta,params):
                 replaced.append(name)
                 for suffix in('-wal','-shm','-journal'):Path(str(destination)+suffix).unlink(missing_ok=True)
                 os.replace(staging/name,destination)
+            if meta['kind']=='journal' and (mirror.exists() or mirror.is_symlink()):
+                mirror.rename(mirror_archive)
+                archived_mirror=True
         except Exception:
+            if archived_mirror:
+                mirror_archive.rename(mirror)
             for name in replaced:
                 rollback=staging/(name+'.rollback');shutil.copyfile(safety/name,rollback);os.replace(rollback,meta['base']/'Data'/name)
             raise

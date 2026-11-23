@@ -270,9 +270,7 @@ static NSTextField *TLabel(NSString *s, CGFloat size) {
       [ALPublications([p isKindOfClass:[NSArray class]] ? p : [NSArray array])
           copy];
   [states release];
-  states = [[NSDictionary
-      dictionaryWithContentsOfFile:
-          [TunnelSupport() stringByAppendingPathComponent:@"EngineState.plist"]]
+  states = [ALEngineStatus()
       copy];
   reloadingProfiles = YES;
   [table reloadData];
@@ -301,7 +299,7 @@ static NSTextField *TLabel(NSString *s, CGFloat size) {
 - (CGFloat)splitView:(NSSplitView *)s
     constrainMinCoordinate:(CGFloat)p
                ofSubviewAt:(NSInteger)i {
-  return 190;
+  return 230;
 }
 - (CGFloat)splitView:(NSSplitView *)s
     constrainMaxCoordinate:(CGFloat)p
@@ -438,6 +436,8 @@ static NSString *TunnelBytes(double n) {
   [trafficChart setPoints:[r objectForKey:@"series"]
                      bars:NO
                   caption:@"Передача • КБ/с"];
+  [transportResources release];
+  transportResources = [[r objectForKey:@"tunnel_resources"] copy];
   NSDictionary *totals = [r objectForKey:@"totals"];
   [trafficSummary
       setStringValue:
@@ -457,10 +457,7 @@ static NSString *TunnelBytes(double n) {
   BOOL running = [[s objectForKey:@"running"] boolValue],
        fresh = [[states objectForKey:@"updated"] doubleValue] >
                [[NSDate date] timeIntervalSince1970] - 90;
-  NSDictionary *resource = [NSDictionary
-      dictionaryWithContentsOfFile:
-          [TunnelSupport()
-              stringByAppendingPathComponent:@"TunnelResources.plist"]];
+  NSDictionary *resource = transportResources;
   NSDictionary *usage =
                    [[resource objectForKey:@"profiles"] objectForKey:identity],
                *agent = [resource objectForKey:@"agent"];
@@ -508,11 +505,7 @@ static NSString *TunnelBytes(double n) {
                        ? @"Сначала отключите туннель"
                        : nil];
   [listButtons setEnabled:p != nil && !working forSegment:1];
-  NSDictionary *current = [NSDictionary
-      dictionaryWithContentsOfFile:
-          [[TunnelSupport() stringByAppendingPathComponent:@"Statistics"]
-              stringByAppendingPathComponent:
-                  [identity stringByAppendingString:@".plist"]]];
+  NSDictionary *current = ALWorkerStatus([[[states objectForKey:@"profiles"] objectForKey:identity] objectForKey:@"worker_pid"]);
   BOOL countersFresh = [[current objectForKey:@"updated"] doubleValue] >
                        [[NSDate date] timeIntervalSince1970] - 90;
   NSDictionary *urls = [NSDictionary
@@ -668,7 +661,7 @@ static NSString *TunnelBytes(double n) {
   return [[[split subviews] objectAtIndex:0] frame].size.width;
 }
 - (void)setSidebarWidth:(CGFloat)width {
-  [split setPosition:MAX(190, MIN(width, [split bounds].size.width - 650))
+  [split setPosition:MAX(230, MIN(width, [split bounds].size.width - 650))
       ofDividerAtIndex:0];
 }
 - (void)splitView:(NSSplitView *)s resizeSubviewsWithOldSize:(NSSize)oldSize {
@@ -677,7 +670,7 @@ static NSString *TunnelBytes(double n) {
   CGFloat width = [s bounds].size.width, height = [s bounds].size.height;
   NSView *left = [[s subviews] objectAtIndex:0],
          *right = [[s subviews] objectAtIndex:1];
-  CGFloat sidebar = MAX(190, MIN([left frame].size.width, width - 650)),
+  CGFloat sidebar = MAX(230, MIN([left frame].size.width, width - 650)),
           splitDivider = [s dividerThickness];
   [left setFrame:NSMakeRect(0, 0, sidebar, height)];
   [right setFrame:NSMakeRect(sidebar + splitDivider, 0,
@@ -1079,6 +1072,57 @@ static NSString *TunnelBytes(double n) {
                                               object:job] autorelease];
   [operations addOperation:op];
 }
+NSArray *ALRegisteredPublications(void) {
+  NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:
+      @"Library/Application Support/CloudPub Desk/Profiles.plist"];
+  NSArray *profilesOnDisk = [NSArray arrayWithContentsOfFile:path];
+  if (!profilesOnDisk && [[NSFileManager defaultManager] fileExistsAtPath:path])
+    return nil;
+  return ALPublications(profilesOnDisk ?: [NSArray array]);
+}
+
+NSDictionary *ALRemoveTunnel(NSDictionary *publication) {
+  if (!DeskPrepareRemoteRemoval(publication))
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:NO], @"ok", @"Не удалось подготовить удаление туннеля.", @"message", nil];
+  NSString *identity = [publication objectForKey:@"id"];
+  NSString *route = [publication objectForKey:@"route"];
+  NSMutableDictionary *request = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+      @"stop", @"action", identity, @"id", nil];
+  if (route)
+    [request setObject:route forKey:@"route"];
+  NSDictionary *result = DeskSendControlWait(request);
+  if (![[result objectForKey:@"ok"] boolValue])
+    return result;
+  if (!route) {
+    BOOL stopped = NO;
+    for (int index = 0; index < 100; index++) {
+      NSDictionary *engine = ALEngineStatus();
+      NSDictionary *profile = [[engine objectForKey:@"profiles"] objectForKey:identity];
+      if (engine && ![[profile objectForKey:@"running"] boolValue]) {
+        stopped = YES;
+        break;
+      }
+      usleep(100000);
+    }
+    if (!stopped)
+      return [NSDictionary dictionaryWithObjectsAndKeys:
+          [NSNumber numberWithBool:NO], @"ok", @"Туннель не успел остановиться.", @"message", nil];
+  }
+  result = DeskRemoveRemotePublication(publication);
+  if (![[result objectForKey:@"ok"] boolValue])
+    return result;
+  [request setObject:[NSNumber numberWithBool:YES] forKey:@"remoteRemoved"];
+  [request setObject:route ? @"delete-publication" : @"delete-profile" forKey:@"action"];
+  for (int attempt = 0; attempt < 12; attempt++) {
+    result = DeskSendControlWait(request);
+    if ([[result objectForKey:@"ok"] boolValue])
+      break;
+    usleep(250000);
+  }
+  return result;
+}
+
 - (void)perform:(NSDictionary *)job {
   NSAutoreleasePool *p = [NSAutoreleasePool new];
   NSDictionary *result = nil;
@@ -1093,58 +1137,7 @@ static NSString *TunnelBytes(double n) {
     else {
       NSDictionary *request = [job objectForKey:@"request"];
       if ([[request objectForKey:@"action"] isEqual:@"remove-publication"]) {
-        NSMutableDictionary *change = [[request mutableCopy] autorelease];
-        [change setObject:@"stop" forKey:@"action"];
-        result = DeskSendControlWait(change);
-        if ([[result objectForKey:@"ok"] boolValue]) {
-          BOOL stopped = YES;
-          if (![request objectForKey:@"route"]) {
-            stopped = NO;
-            for (int i = 0; i < 100; i++) {
-              NSDictionary *engineStatus = [NSDictionary
-                  dictionaryWithContentsOfFile:
-                      [TunnelSupport()
-                          stringByAppendingPathComponent:@"EngineState.plist"]];
-              if (![[[[engineStatus objectForKey:@"profiles"]
-                      objectForKey:[request objectForKey:@"id"]]
-                      objectForKey:@"running"] boolValue]) {
-                stopped = YES;
-                break;
-              }
-              usleep(100000);
-            }
-          }
-          result =
-              stopped
-                  ? DeskRemoveRemotePublication([job objectForKey:@"profile"])
-                  : [NSDictionary
-                        dictionaryWithObject:[NSNumber numberWithBool:NO]
-                                      forKey:@"ok"];
-          if (![[result objectForKey:@"ok"] boolValue]) {
-            [self performSelectorOnMainThread:@selector(finished:)
-                                   withObject:result
-                                waitUntilDone:NO
-                                        modes:[NSArray
-                                                  arrayWithObjects:
-                                                      NSDefaultRunLoopMode,
-                                                      NSModalPanelRunLoopMode,
-                                                      nil]];
-            [p drain];
-            return;
-          }
-          [change setObject:[NSNumber numberWithBool:YES]
-                     forKey:@"remoteRemoved"];
-          [change
-              setObject:[request objectForKey:@"route"] ? @"delete-publication"
-                                                        : @"delete-profile"
-                 forKey:@"action"];
-          for (int n = 0; n < 12; n++) {
-            result = DeskSendControlWait(change);
-            if ([[result objectForKey:@"ok"] boolValue])
-              break;
-            usleep(250000);
-          }
-        }
+        result = ALRemoveTunnel([job objectForKey:@"profile"]);
       } else {
         result = DeskSendControlWait(request);
         if ([[result objectForKey:@"ok"] boolValue] &&
@@ -1413,11 +1406,7 @@ static NSString *TunnelBytes(double n) {
     [s setObject:@"Отключён" forKey:@"status"];
     return s;
   }
-  NSDictionary *stats = [NSDictionary
-      dictionaryWithContentsOfFile:
-          [[TunnelSupport() stringByAppendingPathComponent:@"Statistics"]
-              stringByAppendingPathComponent:
-                  [[p objectForKey:@"id"] stringByAppendingString:@".plist"]]];
+  NSDictionary *stats = ALWorkerStatus([base objectForKey:@"worker_pid"]);
   NSDictionary *route =
       [[stats objectForKey:@"routes"] objectForKey:[p objectForKey:@"route"]];
   BOOL fresh = [[stats objectForKey:@"updated"] doubleValue] >

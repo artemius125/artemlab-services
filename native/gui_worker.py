@@ -10,36 +10,11 @@ import sys
 import time
 import re
 import errno
-import sqlite3
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import legacy_client as core
 import traffic_stats
 from websockets.exceptions import ConnectionClosed
-
-
-async def collect_statistics(report, interval=30, changed=None):
-    failed = False
-    while True:
-        try:
-            report()
-        except (OSError, ValueError, KeyError, AttributeError, sqlite3.Error):
-            if not failed:
-                print('STATISTICS_RETRY', flush=True)
-            failed = True
-        else:
-            if failed:
-                print('STATISTICS_RESUMED', flush=True)
-            failed = False
-        if changed is None:
-            await asyncio.sleep(interval)
-        else:
-            try:await asyncio.wait_for(changed.wait(),interval)
-            except asyncio.TimeoutError:pass
-            else:
-                # Coalesce a burst of traffic into one snapshot, not one write per packet.
-                await asyncio.sleep(min(1,interval))
-                changed.clear()
 
 
 async def run(payload, control=None):
@@ -86,27 +61,25 @@ async def run(payload, control=None):
                     bridge.public_host = core.string(msg, 4)
         connector_type = RepoConnector
     current=None
-    changed=asyncio.Event()
     completed={}
     since=time.time()
-    def report(final=False):
+    route_epochs={}
+    def report():
         rows={key:dict(value)for key,value in completed.items()}
         if current is not None:
             for key,value in traffic_stats.snapshot(current).items():
                 previous=completed.get(key,{})
-                rows[key]=dict(value)
+                rows[key]=dict(value,session=route_epochs.get(key,since))
                 for name in traffic_stats.FIELDS:rows[key][name]=value[name]+previous.get(name,0)
-        if final:
-            for value in rows.values():value.update(active=0,connected=False)
-        traffic_stats.save(payload['config']['agent_id'],rows,since)
+        return dict(worker_pid=os.getpid(), since=since, updated=time.time(), routes=rows)
     async def session_loop():
-        nonlocal current
+        nonlocal current, since
         delay=2
         while True:
             connector=connector_type(payload['config'],port,payload.get('public',False))
             current=connector
-            for child in traffic_stats.routes(connector).values():child.metrics_event=changed
-            changed.set()
+            since=time.time()
+            route_epochs.clear()
             if payload.get('persistent',False)and isinstance(connector,core.Connector):connector.persistent=True
             try:
                 await connector.session(payload.get('probe',False))
@@ -122,7 +95,6 @@ async def run(payload, control=None):
                     for name in traffic_stats.FIELDS:previous[name]=previous.get(name,0)+value[name]
                     previous.update(active=0,connected=False,local_port=value['local_port'])
                 current=None
-                changed.set()
                 print('RECONNECTING',flush=True)
                 await asyncio.sleep(delay)
                 delay=min(delay*2,30)
@@ -148,33 +120,30 @@ async def run(payload, control=None):
                 guid=match[2].decode();enabled=match[1]==b'START'
                 from migrated_apps import IDENTITY
                 if guid not in IDENTITY['routes']:task.cancel();return
-                if current is not None:await current.set_route(guid,enabled)
+                if current is not None:
+                    route_epochs[guid]=time.time()
+                    await current.set_route(guid,enabled)
                 else:
                     disabled=set(payload['config'].get('disabled_routes',[]))
                     if enabled:disabled.discard(guid)
                     else:disabled.add(guid)
                     payload['config']['disabled_routes']=list(disabled)
-                with contextlib.suppress(OSError,ValueError,KeyError,AttributeError,sqlite3.Error):report()
                 continue
             task.cancel();return
 
-    stats_task=asyncio.create_task(collect_statistics(report,changed=changed))
     watcher = asyncio.create_task(monitor()) if control is None else None
     control_task = asyncio.create_task(commands()) if control is not None else None
     try:
-        if seconds:
-            await asyncio.wait_for(task, seconds)
-        else:
-            await task
+        async with traffic_stats.serve(report):
+            if seconds:
+                await asyncio.wait_for(task, seconds)
+            else:
+                await task
     except asyncio.TimeoutError:
         print('SESSION_FINISHED', flush=True)
     except asyncio.CancelledError:
         print('STOPPED', flush=True)
     finally:
-        stats_task.cancel()
-        try:report(final=True)
-        except (OSError,ValueError,KeyError,AttributeError,sqlite3.Error):pass
-        await asyncio.gather(stats_task,return_exceptions=True)
         if watcher is not None:watcher.cancel()
         if control_task is not None:
             control_task.cancel()

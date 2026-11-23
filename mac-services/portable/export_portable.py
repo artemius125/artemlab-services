@@ -200,13 +200,21 @@ def create(home,destination):
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         stage=Path(tempfile.mkdtemp(prefix='.Незавершённая копия-',dir=destination))
         try:
-            for key in NAMES:
-                print('Сохраняю: '+NAMES[key][0]+'…',file=sys.stderr,flush=True)
+            apps = []
+            for key, (title, folder) in NAMES.items():
+                if not (home/'Servers'/folder).is_dir():
+                    continue
+                print('Сохраняю: '+title+'…',file=sys.stderr,flush=True)
                 application(home,stage,key)
-            print('Сохраняю хранилище репозиториев…',file=sys.stderr,flush=True)
-            vault(home,stage)
+                apps.append(stage/title)
+            if (home/'Library/Application Support/ArtemLab/RepoVault').is_dir():
+                print('Сохраняю хранилище репозиториев…',file=sys.stderr,flush=True)
+                vault(home,stage)
+                apps.append(stage/'Хранилище репозиториев')
+            if not apps:
+                raise RuntimeError('Нет приложений для копирования.')
             print('Проверяю состав, контрольные суммы и базы данных…',file=sys.stderr,flush=True)
-            for app in [stage/title for title,_ in NAMES.values()]+[stage/'Хранилище репозиториев']:
+            for app in apps:
                 shutil.copy2(Path(__file__),app/'Проверить копию.py')
                 write(app/'Состав копии.json',json.dumps({'format':1,'created_utc':datetime.now(timezone.utc).isoformat(),'files':manifest(app)},ensure_ascii=False,indent=2))
             shutil.copy2(Path(__file__),stage/'Проверить копию.py')

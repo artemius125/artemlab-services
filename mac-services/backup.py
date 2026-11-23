@@ -3,53 +3,142 @@
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
 from zoneinfo import ZoneInfo
-import os,sqlite3,shutil,sys,plistlib,fcntl,re,tempfile
+import os,sqlite3,shutil,sys,plistlib,fcntl,re,tempfile,uuid,json,tarfile
 from contextlib import closing
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import generic_backup
+from service_catalog import APPLICATIONS, LABELS
+
 ROOT=Path.home()/'Servers'
-APPS={'journal':('Voice Journal',['journal.sqlite3','journal.agent.sqlite3']),'tasks':('Task Tracker',['spisok.sqlite3'])}
+JOBS=Path('/Library/LaunchDaemons')
+BUILTINS = {
+    app['id']: (app['folder'],list(app['databases']))
+    for app in APPLICATIONS.values() if app['folder']
+}
+APPS=BUILTINS.copy()
+SNAPSHOT_NAME=re.compile(r'\d{8}T\d{6}-\d{6}Z')
+
 def refresh_apps():
-    # Only installed user services, not leftover folders after removal.
-    for job in Path('/Library/LaunchDaemons').glob('home.artemlab.user.*.plist'):
-        identity=job.stem.removeprefix('home.artemlab.user.')
-        if not re.fullmatch(r'[0-9a-f-]{36}',identity):continue
-        config=ROOT/'Custom'/identity/'Runtime.plist'
-        if not config.exists():config=ROOT/'Custom'/identity/'Service.plist'
-        if config.is_file()and not config.is_symlink():APPS['custom-'+identity]=('Custom/'+identity,[])
+    found=BUILTINS.copy()
+    custom=ROOT/'Custom'
+    for folder in custom.iterdir() if custom.is_dir() else ():
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        identity=folder.name
+        try:
+            if str(uuid.UUID(identity))!=identity:
+                continue
+        except ValueError:
+            continue
+        found['custom-'+identity]=('Custom/'+identity,[])
+    APPS.update(found)
+    for key in tuple(APPS):
+        if key not in found:
+            APPS.pop(key,None)
+
 def data_directory(key):
     folder=ROOT/APPS[key][0]
     if key.startswith('custom-'):
-        config_path=folder/'Runtime.plist'
-        if not config_path.exists():config_path=folder/'Service.plist'
-        config=plistlib.loads(config_path.read_bytes())
-        return Path(config.get('data_directory')or folder/'Data')
+        for config_path in (folder/'Runtime.plist',folder/'Service.plist'):
+            if config_path.is_symlink():
+                raise ValueError('Недопустимая ссылка на настройки службы.')
+            if config_path.is_file():
+                config=plistlib.loads(config_path.read_bytes())
+                return Path(config.get('data_directory') or folder/'Data')
     return folder/'Data'
+
+def application_state(key):
+    label=LABELS.get(key) or 'home.artemlab.user.'+key.removeprefix('custom-')
+    installed=(JOBS/(label+'.plist')).is_file()
+    directory=data_directory(key)
+    files=APPS[key][1]
+    present=any((directory/name).is_file() for name in files) if files else directory.is_dir()
+    return {'installed':installed,'data_present':present,'orphaned':not installed and present}
+
+def read_mapping(path):
+    try:
+        return plistlib.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+
+def state_for(key):
+    return read_mapping(ROOT/'Tools/Backup-state.plist').get(key,{})
+
+def legacy_archive_since(key, stored, saved):
+    if 'archive_orphaned' in stored or application_state(key)['installed']:
+        return ''
+    migrated=saved.get('legacy_archive_since')
+    if isinstance(migrated,str) and migrated:
+        return migrated
+    previous=Path(saved.get('directory','/nonexistent'))
+    if ('installed' not in saved and isinstance(saved.get('success_utc'),str)
+        and SNAPSHOT_NAME.fullmatch(previous.name) and complete(key,previous)):
+        return saved['success_utc']
+    return ''
+
+def policy_details(key):
+    stored=read_mapping(ROOT/'Tools/Backup-policy.plist').get(key,{})
+    since=legacy_archive_since(key,stored,state_for(key))
+    defaults={'enabled':True,'interval_hours':24,'retention_days':0,'max_bytes':0,
+              'archive_orphaned':bool(since),'destination':str(default_destination(key))}
+    return validate_policy({**defaults,**stored},require_available=False),since
+
 def policy(key):
-    default={'enabled':True,'interval_hours':24,'retention_days':0,'destination':str(ROOT/APPS[key][0]/'Backups')}
-    try:default.update(plistlib.loads((ROOT/'Tools/Backup-policy.plist').read_bytes()).get(key,{}))
-    except FileNotFoundError:pass
-    return validate_policy(default)
-def validate_policy(value):
-    if type(value.get('enabled'))is not bool:raise ValueError('Неверный режим копирования.')
+    cfg,_=policy_details(key)
+    return cfg
+
+def default_destination(key):
+    return ROOT/APPS[key][0]/'Backups'
+
+def destination_access(key,cfg):
+    target=Path(cfg['destination'])
+    if target==default_destination(key) and not target.exists():
+        return target.parent
+    return target
+
+def validate_policy(value, *, require_available=True):
+    value={'max_bytes':0,'archive_orphaned':False,**value}
+    if type(value.get('enabled'))is not bool or type(value['archive_orphaned']) is not bool:
+        raise ValueError('Неверный режим копирования.')
     if type(value.get('interval_hours'))is not int or value.get('interval_hours')not in(1,6,12,24,48,168):raise ValueError('Выберите частоту копирования.')
     if type(value.get('retention_days'))is not int or value.get('retention_days')not in(0,7,30,90,365):raise ValueError('Выберите срок хранения.')
+    if type(value['max_bytes']) is not int or not 0<=value['max_bytes']<=2**63-1:
+        raise ValueError('Укажите неотрицательный лимит места в байтах.')
     p=Path(value.get('destination',''))
-    if not p.is_absolute()or p.is_symlink()or not p.parent.is_dir():raise ValueError('Выберите существующую родительскую папку для копий.')
-    # Never permit retention to remove a working data/config/source tree.
-    for folder,_ in APPS.values():
-        for child in('Data','Config','Source'):
-            protected=(data_directory(next(k for k,v in APPS.items()if v[0]==folder))if child=='Data'else ROOT/folder/child).resolve()
-            if p.resolve()==protected or p.resolve().is_relative_to(protected):raise ValueError('Копии нельзя хранить внутри рабочих данных, настроек или исходников.')
-    return {k:value[k]for k in('enabled','interval_hours','retention_days','destination')}
+    if not p.is_absolute() or p.is_symlink() or (p.exists() and not p.is_dir()):
+        raise ValueError('Выберите папку для копий.')
+    if require_available and not p.parent.is_dir():
+        raise ValueError('Выберите существующую родительскую папку для копий.')
+    target=p.resolve()
+    # Reject paths inside a working tree and paths whose snapshots would contain it.
+    for key,(folder,_) in tuple(APPS.items()):
+        protected_paths=(data_directory(key),ROOT/folder/'Config',ROOT/folder/'Source')
+        for path in protected_paths:
+            protected=path.resolve()
+            if target.is_relative_to(protected) or protected.is_relative_to(target):
+                raise ValueError('Папка копий должна быть отделена от рабочих данных, настроек и исходников.')
+    return {k:value[k] for k in ('enabled','interval_hours','retention_days','destination','archive_orphaned','max_bytes')}
+
 def save_policy(key,value):
-    value=validate_policy(value);tools=ROOT/'Tools';tools.mkdir(parents=True,exist_ok=True,mode=0o700)
+    tools=ROOT/'Tools';tools.mkdir(parents=True,exist_ok=True,mode=0o700)
     with (tools/'Backup.lock').open('a+b')as lock:
         os.chmod(tools/'Backup.lock',0o600);fcntl.flock(lock,fcntl.LOCK_EX)
         path=tools/'Backup-policy.plist'
         try:all_policies=plistlib.loads(path.read_bytes())
         except FileNotFoundError:all_policies={}
+        value=validate_policy(value)
+        destinations = tools/'Backup-destinations.plist'
+        history = read_mapping(destinations)
+        known = set(history.get(key, ()))
+        old_destination = all_policies.get(key, {}).get('destination')
+        if old_destination:
+            known.add(old_destination)
+        known.add(value['destination'])
+        history[key] = sorted(known)
+        atomic_plist(destinations, history)
         all_policies[key]=value;atomic_plist(path,all_policies)
+    return value
+
 def atomic_plist(path,value):
     fd,pending=tempfile.mkstemp(prefix='.'+path.name+'-',dir=path.parent)
     try:
@@ -58,24 +147,74 @@ def atomic_plist(path,value):
     finally:
         if os.path.exists(pending):os.unlink(pending)
 
+def snapshot_size(path):
+    return sum(child.stat().st_size for child in path.rglob('*')
+               if child.is_file() and not child.is_symlink())
+
+def owned_snapshots(key,dest):
+    for path in dest.iterdir() if dest.is_dir() else ():
+        try:
+            marker=path/'COMPLETE.plist'
+            if (not SNAPSHOT_NAME.fullmatch(path.name) or path.is_symlink() or
+                not path.is_dir() or marker.is_symlink()):
+                continue
+            metadata=plistlib.loads(marker.read_bytes())
+            if isinstance(metadata,dict) and metadata.get('application')==key and metadata.get('verified') is True:
+                yield path
+        except (OSError,ValueError):
+            continue
+
+def cleanup_staging(key,dest):
+    # Called under Backup.lock by the scheduled/manual task and the restore helper.
+    prefix='.artemlab-backup-staging-'+key+'-'
+    for path in dest.glob(prefix+'*'):
+        if (re.fullmatch(r'[a-f0-9]{32}',path.name.removeprefix(prefix)) and
+            not path.is_symlink() and path.is_dir() and
+            path.stat().st_uid==os.geteuid() and path.stat().st_mode&0o777==0o700):
+            shutil.rmtree(path)
+
 def backup(key):
-    folder,names=APPS[key];base=ROOT/folder
-    if names and not(base/'Data'/names[0]).is_file():raise FileNotFoundError('primary database is missing')
-    dest=Path(policy(key)['destination']);dest.mkdir(parents=True,exist_ok=True,mode=0o700)
-    destination=dest/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S-%fZ');destination.mkdir(mode=0o700)
-    if key.startswith('custom-'):
-        generic_backup.snapshot(data_directory(key),destination)
-    for name in names:
-        source=base/'Data'/name
-        if not source.exists():raise FileNotFoundError('required database is missing')
-        with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True))as a,closing(sqlite3.connect(destination/name))as b:
-            a.backup(b)
-            if b.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise RuntimeError('SQLite integrity check failed')
-        os.chmod(destination/name,0o600)
-    if(base/'Config').exists():shutil.copytree(base/'Config',destination/'Config')
-    if(base/'Data/api-token').exists():shutil.copy2(base/'Data/api-token',destination/'api-token')
-    atomic_plist(destination/'COMPLETE.plist',{'verified':True,'files':names,'application':key})
-    print('BACKUP_OK',key,destination);return destination
+    folder,names=APPS[key]
+    base=ROOT/folder
+    data=data_directory(key)
+    cfg=policy(key)
+    dest=Path(cfg['destination'])
+    if dest==default_destination(key):
+        dest.mkdir(exist_ok=True,mode=0o700)
+    elif not dest.is_dir():
+        raise FileNotFoundError('configured backup destination is missing')
+    cleanup_staging(key,dest)
+    destination=dest/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S-%fZ')
+    staging=dest/('.artemlab-backup-staging-'+key+'-'+uuid.uuid4().hex)
+    staging.mkdir(mode=0o700)
+    try:
+        if key.startswith('custom-'):
+            generic_backup.snapshot(data,staging)
+            if not generic_backup.verify(staging):
+                raise ValueError('Проверка подготовленной копии не пройдена.')
+        for name in names:
+            source=data/name
+            if not source.is_file():raise FileNotFoundError('required database is missing')
+            with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True))as a,closing(sqlite3.connect(staging/name))as b:
+                a.backup(b)
+                if b.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise RuntimeError('SQLite integrity check failed')
+            os.chmod(staging/name,0o600)
+        if(base/'Config').exists():shutil.copytree(base/'Config',staging/'Config')
+        if(data/'api-token').exists():shutil.copy2(data/'api-token',staging/'api-token')
+        atomic_plist(staging/'COMPLETE.plist',{'verified':True,'files':names,'application':key})
+        if cfg['max_bytes']:
+            retained=sum(snapshot_size(path) for path in owned_snapshots(key,dest)
+                         if not expired(path,cfg['retention_days']) or not complete(key,path))
+            if retained+snapshot_size(staging)>cfg['max_bytes']:
+                raise ValueError('Новая копия превысит лимит места с учётом срока хранения.')
+        if destination.exists():
+            raise FileExistsError(destination)
+        staging.rename(destination)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    print('BACKUP_OK',key,destination)
+    return destination
 
 def complete(key,path):
     try:
@@ -86,16 +225,185 @@ def complete(key,path):
         return m.get('verified')is True and m.get('files')==names and all((path/n).is_file()and not(path/n).is_symlink()for n in names)
     except (OSError,ValueError):return False
 
+def expired(path,days):
+    if not days:
+        return False
+    try:
+        stamp=datetime.strptime(path.name,'%Y%m%dT%H%M%S-%fZ').replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return stamp<datetime.now(timezone.utc)-timedelta(days=days)
+
 def prune(key,current):
     days=policy(key)['retention_days']
     if not days:return
-    # Only complete, explicitly tagged copies made by this version, after a new success.
-    for p in current.parent.iterdir():
-        if p==current or p.is_symlink()or not p.is_dir()or not re.fullmatch(r'\d{8}T\d{6}-\d{6}Z',p.name):continue
+    # Only complete, explicitly tagged copies, after a new success.
+    for path in owned_snapshots(key,current.parent):
         try:
-            m=plistlib.loads((p/'COMPLETE.plist').read_bytes())
-            if m.get('application')==key and complete(key,p)and datetime.strptime(p.name,'%Y%m%dT%H%M%S-%fZ').replace(tzinfo=timezone.utc)<datetime.now(timezone.utc)-timedelta(days=days):shutil.rmtree(p)
-        except (OSError,ValueError):continue
+            if path!=current and expired(path,days) and complete(key,path):
+                shutil.rmtree(path)
+        except OSError:
+            continue
+
+def remove_owned_tree(path):
+    """Remove one managed tree without following a redirected parent."""
+    if path.parent.resolve() != path.parent or path.is_symlink():
+        raise ValueError(f'Недопустимая ссылка: {path}')
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def erase_portable_copy(title):
+    export = ROOT.parent/'Серверы для переноса'
+    if not export.exists():
+        return
+    if export.is_symlink():
+        raise ValueError('Папка переносимых копий является ссылкой.')
+    # The deployed exporter takes its lock in the output root.
+    with (export/'.Обновление.lock').open('a+b') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        snapshots = [export/'Готовая копия', export/'Предыдущая копия',
+                     *export.glob('.Незавершённая копия-*')]
+        for snapshot in snapshots:
+            if snapshot.is_symlink():
+                raise ValueError(f'Недопустимая ссылка: {snapshot}')
+            marker = snapshot/'Состав копии.json'
+            if marker.is_symlink():
+                raise ValueError(f'Недопустимая ссылка: {marker}')
+            manifest = json.loads(marker.read_text()) if marker.is_file() else None
+            remove_owned_tree(snapshot/title)
+            if manifest is not None:
+                remaining = {name: info for name, info in manifest['files'].items()
+                             if Path(name).parts[:1] != (title,)}
+                if remaining != manifest['files']:
+                    manifest['files'] = remaining
+                    fd, pending = tempfile.mkstemp(dir=snapshot)
+                    try:
+                        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                            json.dump(manifest, stream, ensure_ascii=False, indent=2)
+                        os.replace(pending, marker)
+                    finally:
+                        Path(pending).unlink(missing_ok=True)
+
+
+def erase_migration_copy(key):
+    migration = ROOT/'.Migration'
+    if not migration.exists():
+        return
+    if migration.resolve() != migration:
+        raise ValueError('Папка миграции является ссылкой.')
+    if key == 'tasks':
+        names = ('tasks-releases.tar', 'tasks-stage.tgz', 'task-runtime-tests.log')
+    else:
+        names = ('journal-latest-update.tar', 'journal-small.tgz', 'journal-stage.tgz',
+                 'journal-runtime-tests.log')
+    for name in names:
+        (migration/name).unlink(missing_ok=True)
+    remove_owned_tree(migration/'FinalSnapshot'/'final'/key)
+
+    archive = migration/'final-data.tgz'
+    if archive.is_symlink():
+        raise ValueError('Архив миграции является ссылкой.')
+    if not archive.exists():
+        return
+    fd, pending = tempfile.mkstemp(dir=migration)
+    os.close(fd)
+    try:
+        with tarfile.open(archive, 'r:gz') as source:
+            owned = ('final', key)
+            members = source.getmembers()
+            keep = [item for item in members if Path(item.name).parts[:2] != owned]
+            if len(keep) == len(members):
+                return
+            with tarfile.open(pending, 'w:gz') as output:
+                for item in keep:
+                    if item.islnk() and Path(item.linkname).parts[:2] == owned:
+                        raise ValueError('Архив содержит общую ссылку на данные приложения.')
+                    output.addfile(item, source.extractfile(item) if item.isfile() else None)
+        os.replace(pending, archive)
+    finally:
+        Path(pending).unlink(missing_ok=True)
+
+
+def purge(label):
+    """Erase data and copies as the service user, after launchd deregistration."""
+    if os.geteuid() == 0 or (JOBS/(label+'.plist')).exists():
+        raise ValueError('Сначала снимите регистрацию службы.')
+    refresh_apps()
+    key = APPLICATIONS.get(label, {}).get('id')
+    if key is None and label.startswith('home.artemlab.user.'):
+        identity = label.removeprefix('home.artemlab.user.')
+        if str(uuid.UUID(identity)) == identity:
+            key = 'custom-'+identity
+            APPS.setdefault(key, ('Custom/'+identity, []))
+    if key not in APPS and key != 'vault':
+        raise ValueError('Неизвестное приложение.')
+    tools = ROOT/'Tools'
+    with (tools/'Backup.lock').open('a+b') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        policy_path = tools/'Backup-policy.plist'
+        state_path = tools/'Backup-state.plist'
+        history_path = tools/'Backup-destinations.plist'
+        policies, state, history = map(read_mapping, (policy_path, state_path, history_path))
+        if key in APPS:
+            base = ROOT/APPS[key][0]
+            data = data_directory(key)
+            if data != base/'Data':
+                # An imported application may point at a project or a shared tree.
+                # Only delete an external directory dedicated to application data.
+                home = ROOT.parent
+                protected = [ROOT, home/'Desktop', home/'Documents', home/'Library',
+                             *(data_directory(other).resolve() for other in APPS if other != key)]
+                if (not data.is_absolute() or not data.is_relative_to(home) or
+                    data == home or any(data.is_relative_to(path) or path.is_relative_to(data)
+                                        for path in protected)):
+                    if not data.is_relative_to(base) or data == base:
+                        raise ValueError(f'Папка данных не выделена для этого приложения: {data}')
+                if not data.is_relative_to(base):
+                    remove_owned_tree(data)
+            destinations = set(history.get(key, ()))
+            current = policies.get(key, {}).get('destination')
+            last = state.get(key, {}).get('directory')
+            if current:
+                destinations.add(current)
+            if last:
+                destinations.add(str(Path(last).parent))
+            for entry in sorted(destinations):
+                destination = Path(entry)
+                if destination == default_destination(key):
+                    continue
+                if not destination.is_absolute() or destination.resolve() != destination:
+                    raise ValueError(f'Недопустимый путь копий: {destination}')
+                # Shared destinations may also contain snapshots of other apps.
+                # Legacy snapshots without a tag are only safe in the app tree.
+                for snapshot in owned_snapshots(key, destination):
+                    shutil.rmtree(snapshot)
+                cleanup_staging(key, destination)
+        else:
+            base = ROOT.parent/'Library/Application Support/ArtemLab/RepoVault'
+            for path in (Path('/Shared Items/Projects/RepoVault'), Path('/Shared Items/Backups/GitHub'),
+                         ROOT.parent/'Library/Logs/ArtemLab/RepoVault'):
+                remove_owned_tree(path)
+        title = {'journal':'Бортовой журнал', 'tasks':'Список дел',
+                 'vault':'Хранилище репозиториев'}.get(key)
+        if title:
+            erase_portable_copy(title)
+        if key in ('journal', 'tasks'):
+            erase_migration_copy(key)
+        if key.startswith('custom-'):
+            pending = ROOT.parent/'Library/Application Support/ArtemLab ServiceDesk/Pending'
+            (pending/(key.removeprefix('custom-')+'.plist')).unlink(missing_ok=True)
+        name_path = tools/'Service-names.plist'
+        names = read_mapping(name_path)
+        for path, mapping, entry in ((policy_path, policies, key), (state_path, state, key),
+                                     (history_path, history, key), (name_path, names, label)):
+            if entry in mapping:
+                del mapping[entry]
+                atomic_plist(path, mapping)
+        (tools/'Events'/(label+'.log')).unlink(missing_ok=True)
+        (ROOT/(base.name+'.webloc')).unlink(missing_ok=True)
+        remove_owned_tree(base)
+
 
 def main():
     refresh_apps();os.umask(0o077);tools=ROOT/'Tools';tools.mkdir(parents=True,exist_ok=True,mode=0o700);state_path=tools/'Backup-state.plist'
@@ -107,18 +415,33 @@ def main():
         failed=False
         for key in keys:
             try:
-                cfg=policy(key);saved=state.get(key,{});previous=Path(saved.get('directory','/nonexistent'))
+                app=application_state(key)
+                if due and not app['installed'] and not app['data_present']:
+                    continue
+                cfg,legacy_since=policy_details(key);saved=state.get(key,{});previous=Path(saved.get('directory','/nonexistent'))
+                if due and not app['installed'] and not cfg['archive_orphaned']:
+                    continue
                 try:age=(datetime.now(timezone.utc)-datetime.fromisoformat(saved.get('success_utc',''))).total_seconds()
                 except ValueError:age=float('inf')
                 # Daily policies keep the existing calendar-day catch-up behavior.
                 fresh=saved.get('date')==today if cfg['interval_hours']==24 else age<cfg['interval_hours']*3600
                 if due and(not cfg['enabled']or(fresh and complete(key,previous)and previous.parent==Path(cfg['destination']))):continue
                 destination=backup(key)
-                state[key]={'date':today,'success_utc':datetime.now(timezone.utc).isoformat(),'directory':str(destination)}
+                state[key]={'date':today,'success_utc':datetime.now(timezone.utc).isoformat(),
+                            'directory':str(destination),'installed':app['installed']}
+                if legacy_since:
+                    state[key]['legacy_archive_since']=legacy_since
                 atomic_plist(state_path,state);prune(key,destination)
-            except Exception:
-                failed=True;saved=dict(state.get(key,{}));saved['error']='Не удалось создать копию. Проверьте папку назначения и свободное место.';saved['error_utc']=datetime.now(timezone.utc).isoformat();state[key]=saved;atomic_plist(state_path,state)
+            except Exception as exc:
+                failed=True;saved=dict(state.get(key,{}));saved['error']=str(exc) if isinstance(exc,ValueError) else 'Не удалось создать копию. Проверьте папку назначения и свободное место.';saved['error_utc']=datetime.now(timezone.utc).isoformat();state[key]=saved;atomic_plist(state_path,state)
                 if not due:raise
                 print('BACKUP_FAILED',key,file=sys.stderr)
         if failed:raise RuntimeError('one or more backups failed')
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == 'purge':
+        try:
+            purge(sys.argv[2])
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error))
+    else:
+        main()

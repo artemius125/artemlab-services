@@ -5,7 +5,7 @@ BASE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE/'mac-services'));sys.path.insert(0,str(BASE/'native'))
 import maintenance as m
 import backup
-import traffic_stats
+from collections import deque
 spec=importlib.util.spec_from_file_location('control_v31',BASE/'mac-services/service-control.py');control=importlib.util.module_from_spec(spec);spec.loader.exec_module(control)
 class Maintenance(unittest.TestCase):
  def setUp(self):
@@ -14,6 +14,11 @@ class Maintenance(unittest.TestCase):
    p=patch.object(module,name,self.root);p.start();self.addCleanup(p.stop)
   support=self.root/'support';(support/'Statistics').mkdir(parents=True)
   p=patch.object(m.data,'SUPPORT',support);p.start();self.addCleanup(p.stop)
+  for name,value in (('_LAST_STATUS',{}),('_RESOURCE_SEGMENTS',{}),('_RESOURCES',deque(maxlen=120)),('_CPU_BASELINES',{}),
+                     ('_ROLLUP_START',None),('_ROLLUP_RESOURCES',{}),('_ROLLUP_TRAFFIC',{}),
+                     ('_TRAFFIC_BASELINES',{}),('_TRAFFIC_SEGMENTS',{}),('_LAST_RESOURCE_PRUNE',0)):
+   p=patch.object(m,name,value);p.start();self.addCleanup(p.stop)
+  p=patch.object(m.tunnel_readout,'RECENT',deque(maxlen=120));p.start();self.addCleanup(p.stop)
   self.meta={'kind':'journal','base':self.root/'Voice Journal','label':'home.artemlab.voice-journal','job':{},'logs':[]}
   for folder,files in backup.APPS.values():
    (self.root/folder/'Data').mkdir(parents=True);(self.root/folder/'Config').mkdir()
@@ -50,13 +55,17 @@ class Maintenance(unittest.TestCase):
   (support/'Statistics'/(ident+'.plist')).write_bytes(plistlib.dumps({'updated':now,'routes':samples[-1]['routes']}))
   with patch.object(m,'health',return_value='ok'),patch.object(m.data,'database',side_effect=AssertionError('must not read application data')):r=m.overview(self.meta,{'hours':1})
   self.assertEqual(r['traffic']['bytes_in'],360);self.assertEqual(len(r['series']),2)
- def test_sqlite_history_survives_worker_restart_without_counting_counter_reset(self):
-  with patch.dict(os.environ,{'HOME':str(self.root)}),patch.dict(traffic_stats._LAST_HISTORY,{},clear=True):
-   row={'local_port':8787,'connections':2,'bytes_in':50,'bytes_out':70,'active':0}
-   traffic_stats.save('12345678-1234-4234-8234-123456789abc',{'j':row},1)
-   path=self.root/'Library/Application Support/CloudPub Desk/Statistics/History.sqlite3'
-   self.assertEqual(path.stat().st_mode&0o777,0o600)
-   with sqlite3.connect(path)as db:self.assertEqual(db.execute('select bytes_in from samples').fetchone()[0],50)
+ def test_tunnel_rollups_skip_restarts_and_capture_aggregates_in_single_database(self):
+  ident='12345678-1234-4234-8234-123456789abc'
+  label=self.meta['label']
+  for stamp,session,count in ((300,1,10),(330,1,12),(360,2,5),(390,2,6),(600,2,7)):
+   m.collect_history(stamp,[(label,7,'x',count,2*count)],
+                     {ident:[(stamp,session,8787,count,count*100,count*200)]})
+  path=m.data.SUPPORT/'Telemetry.sqlite3'
+  self.assertEqual(path.stat().st_mode&0o777,0o600)
+  with sqlite3.connect(path)as db:
+   self.assertEqual(db.execute('select sum(connections),sum(bytes_in) from traffic').fetchone(),(3,300))
+   self.assertEqual(db.execute('select cpu_min,cpu_max,cpu_avg from resources').fetchone(),(5,12,8.25))
  def test_stop_does_not_change_boot_policy(self):
   path=self.root/'job.plist';job={'RunAtLoad':True,'KeepAlive':True};path.write_bytes(plistlib.dumps(job));calls=[]
   def launch(*args):
@@ -81,22 +90,24 @@ class Maintenance(unittest.TestCase):
    db.executemany('INSERT INTO resources VALUES(?,?,?,?,?)',[(self.meta['label'],now-50,101,15,51200),(self.meta['label'],now-20,101,25,61440)])
   with patch.object(m.data,'publications',return_value={'rows':[],'port':0}),patch.object(m,'health',return_value='not-network'),patch.object(m.data,'database',side_effect=AssertionError('application content must not be read')):r=m.overview(self.meta,{'hours':1})
   self.assertEqual([p['in']for p in r['cpu_series']],[15,25]);self.assertEqual([p['in']for p in r['ram_series']],[50,60])
- def test_standalone_resource_sampling_needs_no_gui(self):
+ def test_default_resource_sampling_is_read_only_without_gui(self):
   (self.root/'Tools').mkdir();rows=[dict(label=self.meta['label'],pid=101,loaded=True,enabled=True,cpu='12.5',rss_kib=51200,uptime='00:30')]
   result=type('Result',(),{'returncode':0,'stdout':plistlib.dumps({'services':rows})})()
-  with patch.object(m.subprocess,'run',return_value=result):m.read_state(sample=True)
-  with sqlite3.connect(self.root/'Tools/Service-resources.sqlite3')as db:self.assertEqual(db.execute('select cpu,rss from resources').fetchone(),(12.5,51200))
+  with patch.object(m.subprocess,'run',return_value=result),patch.object(m,'PERSIST_HISTORY',False):
+   self.assertEqual(m.read_state(sample=True)['services'][0]['cpu'],'12.5')
+  self.assertEqual(list((self.root/'Tools').iterdir()),[])
+  self.assertEqual(list(m.data.SUPPORT.iterdir()),[m.data.SUPPORT/'Statistics'])
 
  def test_stale_traffic_does_not_hide_live_worker_resources(self):
   (self.root/'Tools').mkdir();support=m.data.SUPPORT
-  (support/'EngineState.plist').write_bytes(plistlib.dumps({'agent_pid':77}))
-  for name,pid in [('real',123),('unrelated',456)]:
-   (support/'Statistics'/(name+'.plist')).write_bytes(plistlib.dumps({'worker_pid':pid,'updated':time.time()-100}))
+  (support/'EngineState.plist').write_bytes(plistlib.dumps({'agent_pid':999}))
+  engine={'agent_pid':77,'profiles':{'real':{'worker_pid':123},'unrelated':{'worker_pid':456}}}
   status=type('R',(),{'returncode':0,'stdout':plistlib.dumps({'services':[],'tunnel_processes':{'77':{'pid':77,'ppid':1,'rss_kib':111},'123':{'pid':123,'ppid':77,'rss_kib':2048},'456':{'pid':456,'ppid':99,'rss_kib':9999}}})})()
-  with patch.object(m.subprocess,'run',return_value=status):m.read_state()
-  resource=plistlib.loads((support/'TunnelResources.plist').read_bytes())
+  with patch.object(m.subprocess,'run',return_value=status),patch.object(m.data,'engine_status',return_value=engine):
+   resource=m.read_state()['tunnel_resources']
   self.assertEqual(resource['profiles']['real']['rss_kib'],2048)
   self.assertNotIn('unrelated',resource['profiles'])
+  self.assertFalse((support/'TunnelResources.plist').exists())
 
  def test_names_override_status_without_changing_service_identity(self):
   (self.root/'Tools').mkdir();label=self.meta['label']
@@ -119,12 +130,13 @@ class Maintenance(unittest.TestCase):
   (self.root/'Tools').mkdir();rows=[dict(label=self.meta['label'],pid=101,loaded=True,enabled=True,cpu='1',rss_kib=20)]
   reply=type('R',(),{'returncode':0,'stdout':plistlib.dumps({'services':rows})})()
   with patch.object(m.subprocess,'run',return_value=reply):state=m.read_state(sample=True)
-  path=self.root/'Tools/Service-state.plist';before=path.read_bytes()
-  self.assertEqual(plistlib.loads(before),state);self.assertTrue(state['ok']);self.assertGreater(state['updated'],time.time()-5)
-  self.assertEqual(path.stat().st_mode&0o777,0o600)
-  with patch.object(m.subprocess,'run',return_value=type('R',(),{'returncode':1})()),self.assertRaises(ValueError):m.read_state()
-  self.assertEqual(path.read_bytes(),before)
-
+  path=self.root/'Tools/Service-state.plist'
+  self.assertFalse(path.exists())
+  self.assertIs(m._LAST_STATUS,state);self.assertTrue(state['ok']);self.assertGreater(state['updated'],time.time()-5)
+  with patch.object(m.subprocess,'run',return_value=type('R',(),{'returncode':1})()),self.assertRaises(ValueError):
+   m.read_state(force=True)
+  self.assertIs(m._LAST_STATUS,state)
+  self.assertFalse(path.exists())
 
  def test_cpu_delta_uses_elapsed_cpu_time_and_rejects_reused_pid(self):
   previous={'pid':12,'started':100.,'cpu_ns':1_000_000_000}

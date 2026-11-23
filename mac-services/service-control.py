@@ -3,7 +3,7 @@
 The shell dispatcher routes read-only status to the native helper.
 Mutation is invoked through macOS administrator authorization by the UI.
 """
-import os,sys,re,stat,plistlib,subprocess,pwd,uuid,shutil,time,tempfile
+import os,sys,re,stat,plistlib,subprocess,pwd,uuid,shutil,time,tempfile,fcntl
 from contextlib import contextmanager
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -181,9 +181,74 @@ def create_service(identity,update=False):
         if (not update or was_running)and launch('start',label).returncode:raise RuntimeError('unable to start service')
     print('USER_SERVICE_SAVED')
 
+USER_APPLICATIONS = {
+    'home.artemlab.voice-journal',
+    'home.artemlab.task-tracker',
+    'home.artemlab.repovault',
+}
+CUSTOM_LABEL = re.compile(r'home\.artemlab\.user\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})')
+
+
+def remove_service(label):
+    custom = CUSTOM_LABEL.fullmatch(label)
+    if label not in USER_APPLICATIONS and not custom:
+        raise ValueError('Эту службу нельзя удалить.')
+    jobs = read_jobs()
+    path = BASE/(label+'.plist')
+    if label in jobs:
+        if jobs[label][1].get('UserName') != USER:
+            raise ValueError('Служба принадлежит другому пользователю.')
+        if launch('list', label).returncode == 0:
+            if launch('unload', str(path)).returncode and launch('list', label).returncode == 0:
+                raise ValueError('Не удалось остановить службу.')
+        path.unlink()
+    elif path.exists() or path.is_symlink() or launch('list', label).returncode == 0:
+        raise ValueError('Не удалось подтвердить снятие регистрации службы.')
+
+    policies = boot_policies()
+    if label in policies:
+        del policies[label]
+        write_atomic(BOOT_POLICY, plistlib.dumps(policies), 0o600)
+    archives = Path('/var').resolve()/'root/artemlab-security-backups'
+    patterns = ['removed-'+label+'-*.plist']
+    if custom:
+        identity = custom[1]
+        patterns.append('user-service-'+identity+'-*.plist')
+        log_dir = (Path('/var').resolve()/'log/artemlab-services')/identity
+        if log_dir.is_dir():
+            if log_dir.resolve() != log_dir or log_dir.stat().st_uid != 0:
+                raise ValueError('Недопустимая папка журналов.')
+            for name in ('stdout.log', 'stderr.log'):
+                (log_dir/name).unlink(missing_ok=True)
+            log_dir.rmdir()
+    for pattern in patterns:
+        for archive in archives.glob(pattern):
+            if archive.name.rsplit('-', 1)[-1].removesuffix('.plist').isdigit():
+                archive.unlink()
+    builtin_folders = {
+        'home.artemlab.task-tracker': HOME/'Servers/Task Tracker',
+        'home.artemlab.voice-journal': HOME/'Servers/Voice Journal',
+        'home.artemlab.repovault': HOME/'Library/Application Support/ArtemLab/RepoVault',
+    }
+    if label in builtin_folders:
+        relative = builtin_folders[label].relative_to('/')
+        for release in archives.glob('pre-review-*'):
+            saved = release/relative
+            if saved.is_dir():
+                if saved.resolve() != saved:
+                    raise ValueError(f'Недопустимая ссылка в архиве: {saved}')
+                shutil.rmtree(saved)
+    subprocess.run(['/usr/bin/sudo', '-u', USER, '-H', '/opt/local/bin/python3.12',
+                    '-I', '-B', str(HOME/'Servers/Tools/backup.py'), 'purge', label],
+                   check=True)
+    print('USER_APPLICATION_REMOVED')
+
+
 def main():
     if os.geteuid()!=0:raise SystemExit(77)
     configure_installation()
+    if len(sys.argv)==3 and sys.argv[1]=='remove':
+        remove_service(sys.argv[2]);return
     if len(sys.argv)==3 and sys.argv[1]in('create','update'):
         create_service(sys.argv[2],sys.argv[1]=='update');return
     if len(sys.argv)==4 and sys.argv[1]=='restore':
@@ -207,7 +272,7 @@ def main():
         if not success:raise SystemExit(1)
         print('RESTORE_COMPLETE_SAFETY_BACKUP_RETAINED');return
     jobs=read_jobs()
-    if len(sys.argv)!=3 or sys.argv[1]not in('start','stop','restart','remove','autostart-on','autostart-off')or sys.argv[2]not in jobs:raise SystemExit(64)
+    if len(sys.argv)!=3 or sys.argv[1]not in('start','stop','restart','autostart-on','autostart-off')or sys.argv[2]not in jobs:raise SystemExit(64)
     action,label=sys.argv[1:];path,_=jobs[label]
     if action.startswith('autostart-'):
         if label in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup','home.artemlab.tunnel-agent','home.artemlab.resource-sampler'):raise SystemExit(64)
@@ -217,12 +282,6 @@ def main():
         with pending.open('wb')as f:plistlib.dump(job,f)
         os.chown(pending,0,0);os.chmod(pending,0o644);os.replace(pending,path)
         print('AUTOSTART_SAVED_FOR_NEXT_BOOT');return
-    if action=='remove':
-        if label in('home.artemlab.cooling','home.artemlab.fail2ban','home.artemlab.personal-apps-backup','home.artemlab.tunnel-agent','home.artemlab.resource-sampler')or jobs[label][1].get('UserName')!=USER:raise SystemExit(64)
-        if launch('list',label).returncode==0 and launch('unload',str(path)).returncode:raise SystemExit(1)
-        backup=Path('/var/root/artemlab-security-backups');backup.mkdir(exist_ok=True)
-        shutil.move(str(path),str(backup/('removed-'+label+'-'+str(time.time_ns())+'.plist')))
-        print('USER_SERVICE_REMOVED_DATA_RETAINED');return
     if action in('stop','restart'):
 
         cmd=['/bin/launchctl','unload',str(path)]
@@ -236,4 +295,14 @@ def main():
         if not d.get('StartCalendarInterval')and not d.get('StartInterval'):
             if launch('start',label).returncode:raise SystemExit(1)
     print('SERVICE_ACTION_OK')
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    if os.geteuid() != 0:
+        raise SystemExit(77)
+    BOOT_POLICY.parent.mkdir(mode=0o700, exist_ok=True)
+    with (BOOT_POLICY.parent/'mutations.lock').open('a+b') as lock:
+        os.fchmod(lock.fileno(), 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            main()
+        except (ValueError, subprocess.CalledProcessError) as error:
+            raise SystemExit(str(error))

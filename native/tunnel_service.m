@@ -5,6 +5,9 @@
 #import "../mac-services/machine_keychain.h"
 #import <Foundation/Foundation.h>
 #include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <arpa/inet.h>
 #include <math.h>
 #include <signal.h>
 #include <sys/file.h>
@@ -33,20 +36,18 @@ static NSDictionary *ServiceJob(NSString *l) {
 #import "../mac-services/publication_model.h"
 @interface App : NSObject {
   NSMutableArray *profiles, *controlNonces;
-  NSMutableDictionary *tasks, *handles, *buffers, *logs, *statuses, *urls, *inputs;
+  NSMutableDictionary *tasks, *handles, *buffers, *logs, *statuses, *urls, *inputs, *controlReceipts;
   NSInteger selectedIndex;
   BOOL quitting, suppressPublicPrompt;
   NSTimer *shutdownTimer;
   BOOL controlRetryPending;
 }
-- (void)profilesChanged;
 - (void)selectProfileAtIndex:(NSInteger)i;
 - (void)readOutput:(NSNotification *)n;
 - (void)taskEnded:(NSNotification *)n;
 - (void)start:(id)s;
 - (void)stopID:(NSString *)i;
 - (void)persist;
-- (void)deskWriteState:(id)s;
 - (void)deskPollControl:(id)s;
 - (void)finishShutdown:(id)s;
 - (void)tick:(id)s;
@@ -61,6 +62,7 @@ static NSDictionary *ServiceJob(NSString *l) {
   if ((self = [super init])) {
     profiles = [NSMutableArray new];
     controlNonces = [NSMutableArray new];
+    controlReceipts = [NSMutableDictionary new];
     tasks = [NSMutableDictionary new];
     handles = [NSMutableDictionary new];
     buffers = [NSMutableDictionary new];
@@ -85,9 +87,6 @@ static NSDictionary *ServiceJob(NSString *l) {
                                                object:nil];
   }
   return self;
-}
-- (void)profilesChanged {
-  [self deskWriteState:nil];
 }
 - (void)selectProfileAtIndex:(NSInteger)i {
   selectedIndex = i;
@@ -115,6 +114,10 @@ static NSDictionary *ServiceJob(NSString *l) {
   NSString *pid = [p objectForKey:@"id"];
   if (!p || [tasks objectForKey:pid] || quitting)
     return;
+  if (DeskRemovalPending(pid,nil)) {
+    [statuses setObject:@"Удаление адреса ожидает подтверждения" forKey:pid];
+    return;
+  }
   if (!DeskProfileTrusted(p)) {
     [statuses setObject:@"Ошибка — подпись настроек повреждена" forKey:pid];
     return;
@@ -153,8 +156,13 @@ static NSDictionary *ServiceJob(NSString *l) {
                                                               emails, @"users", nil]
             forKey:@"auth"];
   }
-  if ([[p objectForKey:@"adapter"] isEqual:@"personal-apps"])
-    [cfg setObject:[p objectForKey:@"disabledRoutes"] ?: [NSArray array] forKey:@"disabled_routes"];
+  if ([[p objectForKey:@"adapter"] isEqual:@"personal-apps"]) {
+    NSMutableSet *disabled = [NSMutableSet setWithArray:[p objectForKey:@"disabledRoutes"] ?: [NSArray array]];
+    for (NSString *route in [NSArray arrayWithObjects:@"1a084e3a-3220-4e57-a617-08bc793a3cfd",
+                                                     @"c3a3beee-1c80-4907-a729-72ff858d54da",nil])
+      if (DeskRemovalPending(pid,route)) [disabled addObject:route];
+    [cfg setObject:[disabled allObjects] forKey:@"disabled_routes"];
+  }
   if ([p objectForKey:@"serviceLabel"] && ![p objectForKey:@"adapter"]) {
     NSDictionary *origin =
         [ServiceJob([p objectForKey:@"serviceLabel"]) objectForKey:@"EnvironmentVariables"];
@@ -222,7 +230,6 @@ static NSDictionary *ServiceJob(NSString *l) {
            text:@"Не удалось запустить клиент. Проверьте установку Python и "
                 @"приложение."];
   }
-  [self deskWriteState:nil];
 }
 - (void)append:(NSString *)line profile:(NSString *)pid {
   NSMutableString *log = [logs objectForKey:pid];
@@ -384,7 +391,6 @@ static NSDictionary *ServiceJob(NSString *l) {
     [handles removeObjectForKey:key];
     [h closeFile];
   }
-  [self deskWriteState:nil];
 }
 - (void)taskEnded:(NSNotification *)n {
   NSTask *task = [n object];
@@ -413,7 +419,6 @@ static NSDictionary *ServiceJob(NSString *l) {
                                                       : @"Ошибка — клиент завершился"
                  forKey:pid];
   }
-  [self deskWriteState:nil];
   if (quitting && ![tasks count])
     [self finishShutdown:nil];
 }
@@ -430,8 +435,7 @@ static NSDictionary *ServiceJob(NSString *l) {
       [t terminate];
     }
     [inputs removeObjectForKey:pid];
-    [self deskWriteState:nil];
-  }
+    }
 }
 #include "desk_engine.inc"
 - (void)resumeAutomatic {
@@ -447,7 +451,7 @@ static NSDictionary *ServiceJob(NSString *l) {
       for (NSString *g in [NSArray arrayWithObjects:@"1a084e3a-3220-4e57-a617-08bc793a3cfd",
                                                     @"c3a3beee-1c80-4907-a729-72ff858d54da", nil]) {
         BOOL on = ALPublicationAutomatic(p, g);
-        if ([[p objectForKey:@"removedRoutes"] containsObject:g])
+        if ([[p objectForKey:@"removedRoutes"] containsObject:g] || DeskRemovalPending([p objectForKey:@"id"],g))
           on = NO;
         if (on)
           automatic = YES;
@@ -465,7 +469,6 @@ static NSDictionary *ServiceJob(NSString *l) {
     }
   }
   [self persist];
-  [self deskWriteState:nil];
 }
 - (void)finishShutdown:(id)timer {
   if (timer)
@@ -489,9 +492,6 @@ static NSDictionary *ServiceJob(NSString *l) {
 - (void)retryControl:(id)sender {
   controlRetryPending=NO;
   [self tick:nil];
-}
-- (void)heartbeat:(id)sender {
-  [self deskWriteState:nil];
 }
 - (void)tick:(id)sender {
   if (Stopping && !quitting) {
@@ -568,13 +568,21 @@ int main(int argc, char **argv) {
   NSString *commands=[dir stringByAppendingPathComponent:@"ServiceDeskControl"];
   if(mkdir([commands fileSystemRepresentation],0700) && errno!=EEXIST)return 78;
   if(lstat([commands fileSystemRepresentation],&st)||!S_ISDIR(st.st_mode)||st.st_uid!=getuid()||(st.st_mode&0777)!=0700)return 78;
+  NSFileHandle *statusSocket = DeskLocalListener(dir, @"Engine.sock");
+  NSFileHandle *commandSocket = DeskLocalListener(dir, @"Command.sock");
+  if (!statusSocket || !commandSocket) return 78;
   App *engine = [App new];
   ALEventSource *events=[[ALEventSource alloc]initWithPaths:[NSArray arrayWithObject:commands]
       target:engine selector:@selector(controlEvent:) signals:YES];
   if(!events)return 78;
   [engine resumeAutomatic];
   [engine tick:nil]; // Drain commands already queued before the watch was installed.
-  [NSTimer scheduledTimerWithTimeInterval:30 target:engine selector:@selector(heartbeat:) userInfo:nil repeats:YES];
+  [[NSNotificationCenter defaultCenter] addObserver:engine selector:@selector(statusConnection:)
+      name:NSFileHandleConnectionAcceptedNotification object:statusSocket];
+  [[NSNotificationCenter defaultCenter] addObserver:engine selector:@selector(commandConnection:)
+      name:NSFileHandleConnectionAcceptedNotification object:commandSocket];
+  [statusSocket acceptConnectionInBackgroundAndNotify];
+  [commandSocket acceptConnectionInBackgroundAndNotify];
   while (1) {
     NSAutoreleasePool *iteration = [NSAutoreleasePool new];
     [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate distantFuture]];

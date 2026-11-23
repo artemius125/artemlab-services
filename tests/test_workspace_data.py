@@ -56,3 +56,17 @@ class WorkspaceData(unittest.TestCase):
  def test_backup_path_traversal_is_denied(self):
   for name in['../Data','../../private','20261115T120000-000000Z/../Data']:
    with self.assertRaises(ValueError):d.backup_path(self.meta,name)
+ def test_restore_requeues_snapshot_markdown_and_preserves_prior_mirror(self):
+  with sqlite3.connect(self.meta['db'])as db:
+   db.execute('CREATE TABLE markdown_pending(id TEXT PRIMARY KEY)')
+  saved=self.make_backup()
+  mirror=self.meta['db'].parent/'entries';mirror.mkdir()
+  markdown=mirror/(str(uuid.uuid4())+'.md');markdown.write_text('более новая запись')
+  d.restore_data(self.meta,{'snapshot':saved.name})
+  self.assertFalse(mirror.exists())
+  archive=next(mirror.parent.glob('.entries-before-restore-*'))
+  self.assertEqual((archive/markdown.name).read_text(),'более новая запись')
+  with d.database(self.meta['db'])as db:
+   self.assertEqual([r[0] for r in db.execute('SELECT id FROM markdown_pending')],[self.ident])
+  with d.database(saved/'journal.sqlite3')as db:
+   self.assertEqual(db.execute('SELECT count(*) FROM markdown_pending').fetchone()[0],0)

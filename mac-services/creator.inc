@@ -53,16 +53,20 @@
                               tag:26
                              view:v];
   [import setAction:@selector(importProject:)];
-  editName = [self editorField:@"Название"y:502 view:v width:510];
-  editProgram = [self editorField:@"Программа / скрипт"y:454 view:v width:398];
+  editName = [self editorField:@"Название"y:510 view:v width:510];
+  editProgram = [self editorField:@"Программа / скрипт"y:472 view:v width:398];
   NSButton *browse = [self button:@"Выбрать…"
-                            frame:NSMakeRect(592, 452, 112, 30)
+                            frame:NSMakeRect(592, 470, 112, 30)
                               tag:20
                              view:v];
   [browse setAction:@selector(chooseProgram:)];
-  editDirectory = [self editorField:@"Рабочая папка"y:406 view:v width:398];
+  editPort = [self editorField:@"Локальный порт" y:434 view:v width:94];
+  [[editPort cell] setPlaceholderString:@"Нет"];
+  [v addSubview:Text(@"Для службы без порта оставьте поле пустым.",
+                     NSMakeRect(294, 436, 410, 22), 11)];
+  editDirectory = [self editorField:@"Рабочая папка"y:396 view:v width:398];
   NSButton *directory = [self button:@"Выбрать…"
-                               frame:NSMakeRect(592, 404, 112, 30)
+                               frame:NSMakeRect(592, 394, 112, 30)
                                  tag:21
                                 view:v];
   [directory setAction:@selector(chooseDirectory:)];
@@ -103,7 +107,7 @@
            NSMakeRect(10, 115, 135, 65), 11);
   [a addSubview:l];
   NSScrollView *scroll = [[[NSScrollView alloc]
-      initWithFrame:NSMakeRect(158, 104, 510, 77)] autorelease];
+      initWithFrame:NSMakeRect(158, 65, 510, 116)] autorelease];
   [scroll setBorderType:NSBezelBorder];
   [scroll setHasVerticalScroller:YES];
   editArgs = [[[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 490, 105)]
@@ -112,14 +116,6 @@
   [editArgs setRichText:NO];
   [scroll setDocumentView:editArgs];
   [a addSubview:scroll];
-  [a addSubview:Text(@"Локальный порт", NSMakeRect(10, 70, 140, 22), 12)];
-  editPort = [[[NSTextField alloc] initWithFrame:NSMakeRect(158, 68, 94, 26)]
-      autorelease];
-  [[editPort cell] setPlaceholderString:@"Нет"];
-  [a addSubview:editPort];
-  [a addSubview:Text(
-                    @"Сервер слушает этот порт; адрес настраивается в туннеле.",
-                    NSMakeRect(268, 66, 400, 29), 10)];
   editKeep = [[[NSButton alloc] initWithFrame:NSMakeRect(158, 26, 510, 26)]
       autorelease];
   [editKeep setButtonType:NSSwitchButton];
@@ -433,7 +429,7 @@
   if (!editingID && [editPublish state] == NSOnState && port == 0) {
     [self notice:@"Укажите локальный порт"
             text:@"Для внешнего доступа нужен порт, на котором будет слушать "
-                 @"приложение. Он задаётся в разделе «Запуск». Без внешнего "
+                 @"приложение. Без внешнего "
                  @"доступа поле можно оставить пустым."];
     return;
   }
@@ -929,10 +925,8 @@
   NSArray *all =
       [NSArray arrayWithContentsOfFile:
                    [support stringByAppendingPathComponent:@"Profiles.plist"]];
-  NSDictionary *engine = [NSDictionary
-      dictionaryWithContentsOfFile:
-          [support stringByAppendingPathComponent:@"EngineState.plist"]];
-  BOOL ok = YES;
+  NSDictionary *engine = ALEngineStatus();
+  BOOL ok = engine != nil;
   for (NSDictionary *publication in all) {
     NSString *identity = [publication objectForKey:@"id"];
     if ([publication objectForKey:@"adapter"] ||
@@ -948,10 +942,8 @@
     }
     BOOL stopped = NO;
     for (int i = 0; i < 100; i++) {
-      NSDictionary *state = [NSDictionary
-          dictionaryWithContentsOfFile:
-              [support stringByAppendingPathComponent:@"EngineState.plist"]];
-      if (![[[[state objectForKey:@"profiles"] objectForKey:identity]
+      NSDictionary *state = ALEngineStatus();
+      if (state && ![[[[state objectForKey:@"profiles"] objectForKey:identity]
               objectForKey:@"running"] boolValue]) {
         stopped = YES;
         break;

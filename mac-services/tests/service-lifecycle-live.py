@@ -11,7 +11,7 @@ script=base/'test-server.py';script.write_text('import os,time\nfrom http.server
 helper=sys.argv[1]if len(sys.argv)>1 else'/usr/local/libexec/artemlab-services';checks=[]
 def call(action,target=label):
  r=subprocess.run([helper,action,target],capture_output=True,timeout=20)
- if r.returncode:raise RuntimeError('failed action '+action)
+ if r.returncode:raise RuntimeError('failed action '+action+': '+r.stderr.decode())
 def status():
  r=subprocess.run([helper,'status'],capture_output=True,check=True);return next(x for x in plistlib.loads(r.stdout)['services']if x['label']==label)
 def wait_running():
@@ -48,7 +48,10 @@ try:
  assert result.returncode==0,'generic restore failed'
  with sqlite3.connect(fixture)as db:assert db.execute('SELECT value FROM sample').fetchone()[0]=='temporary'
  wait_running();checks.append('generic restore preserves a safety backup and resumes the previously running service')
- call('remove');assert not Path('/Library/LaunchDaemons',label+'.plist').exists();assert script.exists();checks.append('remove stops and preserves source/data')
+ call('remove');assert not Path('/Library/LaunchDaemons',label+'.plist').exists();assert not base.exists();checks.append('remove erases launchd registration, source, data and backups')
+ base.mkdir(mode=0o700);os.chown(base,501,20)
+ (base/'Data').mkdir(mode=0o700);os.chown(base/'Data',501,20)
+ call('remove');call('remove');assert not base.exists();checks.append('remove erases retained data for an already unregistered service and is repeatable')
  print('\n'.join('PASS '+check for check in checks))
 finally:
  if Path('/Library/LaunchDaemons',label+'.plist').exists():call('remove')
@@ -58,4 +61,4 @@ finally:
   try:
    os.seteuid(501);state=plistlib.loads(state_file.read_bytes());state.pop('custom-'+identity,None);temp=state_file.with_name('Backup-state-test-cleanup.plist');temp.write_bytes(plistlib.dumps(state));temp.chmod(0o600);os.replace(temp,state_file)
   finally:os.seteuid(0)
- shutil.rmtree(base)
+ if base.exists():shutil.rmtree(base)
