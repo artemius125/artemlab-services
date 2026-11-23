@@ -118,9 +118,9 @@ def standard_jobs(home):
             env={'VAULT_STATE': str(vault_state), 'VAULT_ROOT':'/Shared Items/Backups/GitHub'}),
         'home.artemlab.user.'+panel: dict(role='_allibrarypanel', source=library_read,
             writable=[library/'data', custom/panel/'Data'],
-            files=[private/'panel.json', custom/panel/'Runtime.plist'],
+            files=[private/'panel.json', custom/panel/'Runtime.plist'], list_dirs=[library],
             directory=custom/panel, port=18767, custom=custom/panel),
-        'home.artemlab.user.'+worker: dict(role='_allibraryworker', source=library_read,
+        'home.artemlab.user.'+worker: dict(role='_allibraryworker', source=[*library_read, Path('/Shared Items/Backups/GitHub')], list_dirs=[library],
             writable=[library/'data', private/'library-snapshots', custom/worker/'Data'],
             files=[private/'worker.json', private/'routerai.key', private/'collector-token',
                    custom/worker/'Runtime.plist'],
@@ -200,6 +200,7 @@ def migrate(label, spec, owner):
         targets = [*spec['source'], *spec['writable'], *spec['files'], spec['directory']]
         paths = {parent for target in targets for parent in target.parents if parent != Path('/')}
         grant(acl, role.pw_name, 'search', paths)
+        grant(acl, role.pw_name, DIR_READ, spec.get('list_dirs', []))
         for item in spec['source']:
             acl_tree(acl, role.pw_name, owner.pw_name, item, writable=False)
         for item in spec['writable']:
