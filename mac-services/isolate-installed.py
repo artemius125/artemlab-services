@@ -11,6 +11,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -136,7 +137,7 @@ def running_pid(label):
 
 
 def wait_for_job(label, uid, port):
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 80
     stable_since = None
     while time.monotonic() < deadline:
         pid, _ = running_pid(label)
@@ -155,6 +156,24 @@ def wait_for_job(label, uid, port):
     raise RuntimeError('Служба не подтвердила запуск под отдельным UID.')
 
 
+def wait_for_previous_exit(pid, port):
+    if not pid:
+        return
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        gone = call('/bin/ps', '-p', str(pid), '-o', 'pid=', check=False).returncode != 0
+        if gone:
+            if not port:
+                return
+            try:
+                with socket.create_connection(('127.0.0.1', port), timeout=.3):
+                    pass
+            except OSError:
+                return
+        time.sleep(.5)
+    raise RuntimeError('Прежний процесс не освободил рабочий порт.')
+
+
 def migrate(label, spec, owner):
     original_registry = registrations()
     if label in original_registry:
@@ -171,8 +190,11 @@ def migrate(label, spec, owner):
     old_pid, was_loaded = running_pid(label)
     acl, records = [], []
     changed_job = False
-    logdir = spec['directory']/'Isolated-Logs'
-    created_logdir = False
+    logdir = None
+    rollback = Path(tempfile.mkdtemp(prefix='service-isolation-', dir='/var/root/artemlab-security-backups'))
+    atomic_write(rollback/'LaunchDaemon.plist', original)
+    atomic_write(rollback/'ServiceAccounts.plist', plistlib.dumps(original_registry))
+    atomic_write(rollback/'Label', label.encode())
     try:
         role = create_account(spec['role'], records)
         targets = [*spec['source'], *spec['writable'], *spec['files'], spec['directory']]
@@ -187,8 +209,7 @@ def migrate(label, spec, owner):
                 raise ValueError(f'Некорректный выделенный файл службы: {item}')
         grant(acl, role.pw_name, FILE_READ, spec['files'])
         grant(acl, role.pw_name, 'search', (spec['directory'],))
-        logdir.mkdir(mode=0o700)
-        created_logdir = True
+        logdir = Path(tempfile.mkdtemp(prefix='Isolated-Logs-', dir=spec['directory']))
         os.chown(logdir, role.pw_uid, role.pw_gid)
         grant(acl, owner.pw_name, TREE_WRITE, (logdir,))
         job['UserName'] = role.pw_name
@@ -211,6 +232,7 @@ def migrate(label, spec, owner):
         if was_loaded:
             call(LAUNCH, 'unload', str(path))
         changed_job = True
+        wait_for_previous_exit(old_pid, spec['port'])
         atomic_write(path, plistlib.dumps(job), 0o644)
         atomic_write(REGISTRY, plistlib.dumps(current), 0o644)
         if was_loaded:
@@ -231,8 +253,11 @@ def migrate(label, spec, owner):
             if old_pid:
                 call(LAUNCH, 'start', label)
                 wait_for_job(label, owner.pw_uid, spec['port'])
-        if created_logdir and not any(logdir.iterdir()):
-            logdir.rmdir()
+        if logdir is not None:
+            if any(logdir.iterdir()):
+                logdir.rename(rollback/'failed-logs')
+            else:
+                logdir.rmdir()
         for item in reversed(records):
             call(DSCL, '.', '-delete', item, check=False)
         raise
