@@ -144,6 +144,10 @@ def activate(previous_install):
              str(support/'Statistics/History.sqlite3')],
             user=user.pw_uid, group=user.pw_gid, extra_groups=[], check=True, timeout=20,
         )
+        migration = AGENT.parents[3]/'KeychainUpgrade'
+        if migration.is_file():
+            run(str(migration), 'profiles')
+            run('/usr/bin/sudo','-u',user.pw_name,'-H',str(AGENT),'--check-credentials')
         settings['TunnelMode']='System';atomic(CONFIG,plistlib.dumps(settings))
         common={'UserName':user.pw_name,'RunAtLoad':True,'Umask':63,'EnvironmentVariables':{'HOME':str(home),'PATH':'/opt/local/bin:/usr/bin:/bin','LANG':'en_US.UTF-8'},'StandardOutPath':'/dev/null'}
         jobs=[dict(common,Label=LABELS[0],ProgramArguments=[str(AGENT)],KeepAlive=True,ThrottleInterval=15,ExitTimeOut=5,SessionCreate=True,StandardErrorPath=str(home/'Servers/Logs/tunnel-controller.log')),

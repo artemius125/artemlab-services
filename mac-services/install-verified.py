@@ -81,6 +81,7 @@ def main():
     parser.add_argument('operation', choices=('check', 'install'))
     parser.add_argument('image', type=Path)
     parser.add_argument('user', nargs='?')
+    parser.add_argument('--keychain-interactive', action='store_true')
     args = parser.parse_args()
     install = args.operation == 'install'
     if install and (os.geteuid() != 0 or not args.user or not re.fullmatch(r'[A-Za-z0-9_-]+', args.user)):
@@ -99,7 +100,7 @@ def main():
             subprocess.run(
                 [PYTHON, '-I', '-B', str(root/'mac-services/install-unified.py'),
                  '--source', str(root), '--build', str(root/'build'), '--user', args.user,
-                 '--activate'],
+                 '--activate', *(['--keychain-interactive'] if args.keychain_interactive else [])],
                 cwd='/private/tmp',
                 env={'PATH': '/opt/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': '/var/root'},
                 check=True,

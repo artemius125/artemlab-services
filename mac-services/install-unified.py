@@ -82,6 +82,7 @@ def main():
     parser.add_argument('--user',required=True)
     parser.add_argument('--update-cooling',action='store_true',help='Replace the configured Macmini3,1 cooling executable for its next restart')
     parser.add_argument('--activate', action='store_true', help='Switch and verify the existing system jobs')
+    parser.add_argument('--keychain-interactive', action='store_true', help='Allow the usual System Keychain administrator confirmation')
     args=parser.parse_args()
     if os.geteuid()!=0:raise SystemExit('Administrator required')
     with installation_lock():
@@ -146,9 +147,18 @@ def install(args):
             configured = Path('/Library/Application Support/ArtemLab/Installation.plist')
             if not app.is_dir() or not configured.is_file() or plistlib.loads(configured.read_bytes()).get('UserName') != args.user:
                 raise ValueError('Для обновления нужна рабочая установка ArtemLab этого пользователя.')
-            subprocess.run(['/usr/bin/sudo', '-u', user.pw_name, '-H',
-                            str(pending/helper/'Contents/MacOS/TunnelAgent'), '--check-credentials'],
-                           check=True, timeout=20)
+            prepare_keychain = [str(pending/'Contents/Helpers/KeychainUpgrade'), 'staged']
+            if args.keychain_interactive:
+                namespace = runpy.run_path(str(source/'configure-system-tunnels.py'))['aqua_process'](user)
+                if not namespace:
+                    raise ValueError('Для подтверждения Связки ключей нужен открытый графический сеанс владельца.')
+                prepare_keychain = ['/bin/launchctl', 'bsexec', namespace,
+                                    *prepare_keychain, '--interactive']
+            subprocess.run(prepare_keychain, check=True, timeout=300)
+            for bundle in (app, pending):
+                subprocess.run(['/usr/bin/sudo', '-u', user.pw_name, '-H',
+                                str(bundle/helper/'Contents/MacOS/TunnelAgent'), '--check-credentials'],
+                               check=True, timeout=20)
         installation=Path('/Library/Application Support/ArtemLab')
         installation.mkdir(exist_ok=True,mode=0o755)
         if installation.is_symlink()or installation.stat().st_uid!=0 or installation.stat().st_mode&0o022:raise ValueError('Unsafe installation directory')

@@ -30,7 +30,7 @@ INSTALLER_SCRIPT = '''on run
         do shell script (verifier & " check " & supportPath)
         set accountName to do shell script "/usr/bin/id -un"
         display dialog "Обновить Сервисы ArtemLab? При переключении перезапустятся контроллер туннелей и сборщик метрик." with title "Сервисы ArtemLab" buttons {"Отмена", "Установить"} default button "Установить" cancel button "Отмена"
-        set installResult to do shell script (verifier & " install " & supportPath & " " & quoted form of accountName) with administrator privileges
+        set installResult to do shell script (verifier & " install " & supportPath & " " & quoted form of accountName & " --keychain-interactive") with administrator privileges
         display dialog "Обновление установлено, фоновые службы ответили на проверку." & return & return & installResult with title "Сервисы ArtemLab" buttons {"Готово"}
     on error messageText number errorNumber
         if errorNumber is not -128 then
