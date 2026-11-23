@@ -345,6 +345,19 @@ def remove_service(label, *, preflight=False):
                 shutil.rmtree(saved)
     subprocess.run([*purge_command, 'purge', label], check=True)
     if role:
+        if label == 'home.artemlab.repovault':
+            bridge = REGISTRY.with_name('VaultLink')
+            if bridge.exists() or bridge.is_symlink():
+                info = bridge.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != role.pw_uid:
+                    raise ValueError('Небезопасная папка сокета RepoVault.')
+                endpoint = bridge/'knowledge-library.sock'
+                if endpoint.exists() or endpoint.is_symlink():
+                    info = endpoint.lstat()
+                    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != role.pw_uid:
+                        raise ValueError('Небезопасный путь сокета RepoVault.')
+                    endpoint.unlink()
+                bridge.rmdir()
         for folder in ('/Groups/', '/Users/'):
             record = folder+role.pw_name
             found = call('/usr/bin/dscl', '.', '-read', record)

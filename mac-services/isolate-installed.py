@@ -120,7 +120,7 @@ def standard_jobs(home):
             writable=[library/'data', custom/panel/'Data'],
             files=[private/'panel.json', custom/panel/'Runtime.plist'], list_dirs=[library],
             directory=custom/panel, port=18767, custom=custom/panel),
-        'home.artemlab.user.'+worker: dict(role='_allibraryworker', source=[*library_read, Path('/Shared Items/Backups/GitHub')], list_dirs=[library],
+        'home.artemlab.user.'+worker: dict(role='_allibraryworker', source=library_read, list_dirs=[library],
             writable=[library/'data', private/'library-snapshots', custom/worker/'Data'],
             files=[private/'worker.json', private/'routerai.key', private/'collector-token',
                    custom/worker/'Runtime.plist'],
