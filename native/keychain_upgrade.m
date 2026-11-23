@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #include <pwd.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -193,9 +194,20 @@ int main(int argc, const char *argv[]) {
     [pool drain];
     return ok ? 0 : 78;
   }
-  if (![option isEqual:@"staged"] && ![option isEqual:@"installed"]) return 64;
-  NSString *bundle = @"/Applications/Сервисы ArtemLab.app";
-  if ([option isEqual:@"staged"]) bundle = [bundle stringByAppendingString:@".install-pending"];
+  if (![option isEqual:@"staged"]) return 64;
+  char resolved[PATH_MAX];
+  if (!realpath(argv[0], resolved)) return 78;
+  NSString *script = [NSString stringWithUTF8String:resolved];
+  NSString *bundle = [[[script stringByDeletingLastPathComponent]
+      stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
+  NSString *staging = [bundle stringByDeletingLastPathComponent];
+  struct stat stagingInfo;
+  if (![[bundle lastPathComponent] isEqual:@"Сервисы ArtemLab.app"] ||
+      ![[staging lastPathComponent] hasPrefix:@".artemlab-update-"] ||
+      ![[staging stringByDeletingLastPathComponent] isEqual:@"/Applications"] ||
+      lstat([staging fileSystemRepresentation], &stagingInfo) ||
+      !S_ISDIR(stagingInfo.st_mode) || stagingInfo.st_uid || stagingInfo.st_mode & 022)
+    return 78;
   NSMutableArray *allowed = [NSMutableArray array];
   NSArray *paths = [NSArray arrayWithObjects:bundle,
       [bundle stringByAppendingPathComponent:@"Contents/Helpers/ArtemLab Tunnel Agent.app"],

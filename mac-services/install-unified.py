@@ -107,8 +107,9 @@ def install(args):
     rollback = rollback_root/('unified-'+info['CFBundleShortVersionString']+'-'+str(time.time_ns()))
     rollback.mkdir(mode=0o700)
     app=Path('/Applications/Сервисы ArtemLab.app')
-    pending=app.with_name(app.name+'.install-pending')
-    if pending.exists():raise ValueError('A previous installation is incomplete')
+    staging = Path(tempfile.mkdtemp(prefix='.artemlab-update-', dir=app.parent))
+    staging.chmod(0o755)
+    pending = staging/app.name
     writes = []
     app_moved = False
     new_installed = False
@@ -205,9 +206,10 @@ def install(args):
                 shutil.rmtree(app)
             if app_moved and (rollback/app.name).exists():
                 (rollback/app.name).rename(app)
-        if pending.exists():shutil.rmtree(pending)
         restore_files(rollback, writes, user)
         raise
+    finally:
+        shutil.rmtree(staging)
     print('INSTALLED',info['CFBundleShortVersionString'],'ROLLBACK',rollback)
 
 if __name__=='__main__':main()
