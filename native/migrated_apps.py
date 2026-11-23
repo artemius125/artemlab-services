@@ -4,11 +4,29 @@ No application source, credentials, or API contract is modified here.
 """
 import asyncio
 import json
+import os
+import stat
 import ssl
 from pathlib import Path
 import legacy_client as core
 
-IDENTITY = json.loads(Path(__file__).with_name('cloudpub-identity.json').read_text())
+def load_identity():
+    path = Path.home()/'Library/Application Support/CloudPub Desk/LegacyRoutes.json'
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError('unsafe permissions')
+            raw = stream.read(16385)
+        if len(raw) > 16384:
+            raise ValueError('identity too large')
+        identity = json.loads(raw)
+        if not isinstance(identity, dict) or not isinstance(identity.get('routes'), dict):
+            raise ValueError('invalid identity')
+        return identity
+    except (OSError, ValueError):
+        raise core.SecurityError('legacy registration is not configured') from None
 
 class PinnedRoute(core.Connector):
     def __init__(self, cfg, guid, route):
@@ -38,7 +56,8 @@ class MigratedApps:
         if not public or port != 8787:
             raise core.SecurityError('fixed authenticated applications preset required')
         self.cfg=cfg
-        self.routes={guid:PinnedRoute(cfg,guid,route) for guid,route in IDENTITY['routes'].items()}
+        self.identity = cfg.get('_migration_identity') or load_identity()
+        self.routes={guid:PinnedRoute(cfg,guid,route) for guid,route in self.identity['routes'].items()}
         disabled=cfg.get('disabled_routes',[])
         if not isinstance(disabled,list)or any(g not in self.routes for g in disabled):raise core.SecurityError('invalid disabled route')
         self.enabled=set(self.routes)-set(disabled)
@@ -64,8 +83,8 @@ class MigratedApps:
             async def receive():return core.message(await asyncio.wait_for(ws.recv(),65))
             try:
                 await send(1,b''.join(core.field(k,v)for k,v in {
-                    1:IDENTITY['agent_id'],2:self.cfg['token'],3:'mac-mini-personal-apps',
-                    4:'3.2.2',6:'darwin',7:IDENTITY['hwid'],8:core.SERVER,12:0}.items()))
+                    1:self.identity['agent_id'],2:self.cfg['token'],3:'mac-mini-personal-apps',
+                    4:'3.2.2',6:'darwin',7:self.identity['hwid'],8:core.SERVER,12:0}.items()))
                 kind,_=await receive()
                 if kind!=2:raise core.SecurityError('migration authentication failed')
                 print('AUTHENTICATED',core.SERVER,flush=True)

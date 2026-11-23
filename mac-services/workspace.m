@@ -244,7 +244,8 @@ static NSString *WBytes(unsigned long long n) {
   logFilter = nil;
   connectButton = nil;
   openButton = nil;
-  detailsButton = nil;
+  [finderPaths release]; finderPaths = nil;
+  [localURL release]; localURL = nil;
   backupInfo = nil;
   [lastBackup release];
   lastBackup = nil;
@@ -293,9 +294,7 @@ static NSString *WBytes(unsigned long long n) {
     [ramChart setResourceMode];
     [page addSubview:cpuChart];
     [page addSubview:ramChart];
-    detailsButton = [self button:@"▸ Технические сведения" tag:23 parent:page];
-    backupInfo = WText(@"", 11);
-    [page addSubview:backupInfo];
+    [[self button:@"Показать в Finder…" tag:23 parent:page] setEnabled:NO];
     if ([[[owner workspaceSelection] objectForKey:@"custom"] boolValue])
       [self button:@"Настройки службы…" tag:24 parent:page];
   } else if (tab == 1) {
@@ -409,9 +408,8 @@ static NSString *WBytes(unsigned long long n) {
     CGFloat bottom = 34;
     [chart setFrame:NSMakeRect(0, bottom, pw,
                                MAX(100, connectionTop - 147 - bottom))];
-    [detailsButton setHidden:YES];
-    [backupInfo setHidden:YES];
-    [[self toolButton:25] setFrame:NSMakeRect(-4, 0, 180, 30)];
+    [[self toolButton:25] setFrame:NSMakeRect(-4, 0, 146, 30)];
+    [[self toolButton:23] setFrame:NSMakeRect(145, 0, 172, 30)];
     [[self toolButton:24] setFrame:NSMakeRect(pw - 197, 0, 197, 30)];
   } else if (tab == 1) {
     [backupInfo setFrame:NSMakeRect(0, ph - 76, pw, 72)];
@@ -613,6 +611,9 @@ static NSString *WBytes(unsigned long long n) {
   if ([action isEqual:@"overview"]) {
     [publications release];
     publications = [[r objectForKey:@"publications"] copy];
+    [finderPaths release]; finderPaths = [[r objectForKey:@"finder_paths"] copy];
+    [localURL release]; localURL = [[r objectForKey:@"local_url"] copy];
+    [[self toolButton:23] setEnabled:[finderPaths count] > 0];
     NSDictionary *p =
         [publications count] ? [publications objectAtIndex:0] : nil;
     BOOL live = [[p objectForKey:@"connected"] boolValue];
@@ -643,7 +644,8 @@ static NSString *WBytes(unsigned long long n) {
         setTitle:p ? (live ? @"Отключить адрес" : @"Подключить адрес")
                    : @"Добавить туннель…"];
     [connectButton setEnabled:YES];
-    [openButton setEnabled:[[p objectForKey:@"url"] length] > 0];
+    [openButton setTitle:@"Открыть адрес…"];
+    [openButton setEnabled:[localURL length] || [[p objectForKey:@"url"] length]];
     NSDictionary *t = [r objectForKey:@"traffic"];
     BOOL measured = [[r objectForKey:@"has_samples"] boolValue];
     [metrics
@@ -774,6 +776,19 @@ static NSString *WBytes(unsigned long long n) {
                   [[r objectForKey:@"restorable"] boolValue]) &&
                  !mutation];
 }
+- (void)addMenuItem:(NSString *)title value:(id)value action:(SEL)action to:(NSMenu *)menu {
+  NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:@""];
+  [item setTarget:self];
+  [item setRepresentedObject:value];
+}
+- (void)openSelectedURL:(NSMenuItem *)item {
+  [[NSWorkspace sharedWorkspace] openURL:[item representedObject]];
+}
+- (void)openSelectedFolder:(NSMenuItem *)item {
+  NSString *path = [item representedObject];
+  if (![[NSWorkspace sharedWorkspace] openFile:path])
+    [feedback setStringValue:@"Папка недоступна."];
+}
 - (void)tool:(NSButton *)sender {
   NSInteger tag = [sender tag];
   NSDictionary *s = [owner workspaceSelection];
@@ -842,9 +857,18 @@ static NSString *WBytes(unsigned long long n) {
          mutating:YES];
     return;
   }
-  if (tag == 21 && p) {
-    [[NSWorkspace sharedWorkspace]
-        openURL:[NSURL URLWithString:[p objectForKey:@"url"]]];
+  if (tag == 21) {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Открыть адрес"] autorelease];
+    NSURL *local = [localURL length] ? [NSURL URLWithString:localURL] : nil;
+    NSString *remoteValue = [p objectForKey:@"url"];
+    NSURL *remote = [remoteValue length] ? [NSURL URLWithString:remoteValue] : nil;
+    if ([[local host] isEqual:@"127.0.0.1"] &&
+        ([[local scheme] isEqual:@"http"] || [[local scheme] isEqual:@"https"]))
+      [self addMenuItem:@"Локальный адрес" value:local action:@selector(openSelectedURL:) to:menu];
+    if ([[remote scheme] isEqual:@"https"] && [[remote host] length] && ![remote user] && ![remote password])
+      [self addMenuItem:@"Внешний адрес" value:remote action:@selector(openSelectedURL:) to:menu];
+    if ([menu numberOfItems])
+      [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:sender];
     return;
   }
   if (tag == 22) {
@@ -859,19 +883,16 @@ static NSString *WBytes(unsigned long long n) {
     return;
   }
   if (tag == 23) {
-    BOOL show = ![[sender title] hasPrefix:@"▾"];
-    [sender
-        setTitle:show ? @"▾ Технические сведения" : @"▸ Технические сведения"];
-    [backupInfo
-        setStringValue:show ? [NSString
-                                  stringWithFormat:@"%@\nPID %@ · RAM %@ КБ · "
-                                                   @"CPU %@%% · Работает %@",
-                                                   [s objectForKey:@"label"],
-                                                   [s objectForKey:@"pid"],
-                                                   [s objectForKey:@"rss_kib"],
-                                                   [s objectForKey:@"cpu"],
-                                                   [s objectForKey:@"uptime"]]
-                            : @""];
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Показать в Finder"] autorelease];
+    NSArray *keys = [NSArray arrayWithObjects:@"source", @"data", @"logs", @"backups", nil];
+    NSArray *names = [NSArray arrayWithObjects:@"Проект", @"Данные", @"Журналы", @"Копии", nil];
+    for (NSUInteger i = 0; i < [keys count]; i++) {
+      NSString *path = [finderPaths objectForKey:[keys objectAtIndex:i]];
+      if ([path isAbsolutePath])
+        [self addMenuItem:[names objectAtIndex:i] value:path action:@selector(openSelectedFolder:) to:menu];
+    }
+    if ([menu numberOfItems])
+      [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:sender];
     return;
   }
   if (tag == 30 && [[lastBackup objectForKey:@"manage_url"] length]) {
@@ -1077,11 +1098,8 @@ static NSString *WBytes(unsigned long long n) {
           [d objectAtIndex:[policyRetention indexOfSelectedItem]],
           @"retention_days", [policyPath stringValue], @"destination", nil];
   [NSApp stopModal];
-  [self request:@"backups"
-         params:[NSDictionary
-                    dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES],
-                                                 @"save_policy", p, @"policy",
-                                                 nil]
+  [self request:@"save-backup-policy"
+         params:[NSDictionary dictionaryWithObject:p forKey:@"policy"]
        mutating:YES];
 }
 - (void)capturePreview:(NSString *)path {

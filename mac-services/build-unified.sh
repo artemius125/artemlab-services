@@ -17,10 +17,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$agent/Contents/MacOS"
 /usr/bin/clang -arch x86_64 -mmacosx-version-min=10.6 -isysroot /Developer/SDKs/MacOSX10.6.sdk -fstack-protector-all -Wl,-pie -Wall -framework Foundation "$src/service-status.m" -o "$out/artemlab-service-status"
 "$src/cooling/build.sh" "$out/artemlab-cooling"
 /usr/bin/codesign -s - --force "$app/Contents/Helpers/TunnelCredentials"
-cp "$src/"{desk_data.py,service_catalog.py,tunnel_readout.py,remove_publication.py} "$root/legacy_client.py" "$app/Contents/Resources/"
+cp "$src/remove_publication.py" "$root/legacy_client.py" "$app/Contents/Resources/"
 /usr/bin/rsync -rlt --exclude='__pycache__' --exclude='*.pyc' --exclude='*.pyo' \
   --exclude='.DS_Store' "$root/vendor/" "$app/Contents/Resources/vendor/"
-cp "$root/native/"{gui_worker.py,repovault_bridge.py,repovault-cert.pem,migrated_apps.py,traffic_stats.py,cloudpub-identity.json} "$root/LICENSE" "$root/NOTICE" "$agent/Contents/Resources/"
+cp "$root/native/"{gui_worker.py,repovault_bridge.py,repovault-cert.pem,migrated_apps.py,traffic_stats.py} "$root/LICENSE" "$root/NOTICE" "$agent/Contents/Resources/"
 ln -s ../../../../Resources/legacy_client.py "$agent/Contents/Resources/legacy_client.py"
 ln -s ../../../../Resources/vendor "$agent/Contents/Resources/vendor"
 
@@ -31,7 +31,7 @@ app,agent=map(Path,sys.argv[1:3])
 for path,exe,ident,name in[(app,'MacServers','home.artemlab.ServiceDesk','Сервисы ArtemLab'),(agent,'TunnelAgent','home.artemlab.TunnelAgent','ArtemLab Tunnel Agent')]:
  d={'CFBundleExecutable':exe,'CFBundleIdentifier':ident,'CFBundleName':name,'CFBundleDisplayName':name,'CFBundlePackageType':'APPL','CFBundleShortVersionString':'5.4','CFBundleVersion':'15','LSMinimumSystemVersion':'10.6','NSHighResolutionCapable':False}
  if path==agent:d['LSUIElement']=True
- else:d.update(CFBundleIconFile='AppIcon.icns',CFBundleShortVersionString='5.4.2',CFBundleVersion='17')
+ else:d.update(CFBundleIconFile='AppIcon.icns',CFBundleShortVersionString='5.5.0',CFBundleVersion='18')
  (path/'Contents/Info.plist').write_bytes(plistlib.dumps(d))
 png=Path(sys.argv[3]).read_bytes();(app/'Contents/Resources/AppIcon.icns').write_bytes(b'icns'+struct.pack('>I',16+len(png))+b'ic09'+struct.pack('>I',8+len(png))+png)
 PY

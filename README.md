@@ -38,7 +38,16 @@
 ```sh
 bash mac-services/build-unified.sh /tmp/artemlab-build
 /opt/local/bin/python3.12 mac-services/package-dmg.py \
-  --build /tmp/artemlab-build --output /tmp/ArtemLab-5.4.2-SnowLeopard-x86_64.dmg
+  --build /tmp/artemlab-build --payload /tmp/artemlab-payload.tar.gz
+
+# Проверьте содержимое и подпишите пакет на доверенной машине, где хранится ключ выпуска.
+python3.12 tests/check_release_secrets.py --payload /tmp/artemlab-payload.tar.gz
+openssl dgst -sha256 -sign "$RELEASE_SIGNING_KEY" \
+  -out /tmp/artemlab-payload.sig /tmp/artemlab-payload.tar.gz
+
+/opt/local/bin/python3.12 mac-services/package-dmg.py \
+  --build /tmp/artemlab-build --payload /tmp/artemlab-payload.tar.gz \
+  --signature /tmp/artemlab-payload.sig --output /tmp/ArtemLab-5.5.0-SnowLeopard-x86_64.dmg
 ```
 
 Шаги для системного контроллера и Связки ключей приведены в [руководстве](mac-services/README.md#сборка-и-установка). Формат импорта описан в [примере ArtemLab.json](mac-services/examples/Новая-служба/ArtemLab.json).

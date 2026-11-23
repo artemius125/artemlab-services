@@ -466,6 +466,7 @@
       withIntermediateDirectories:YES
                        attributes:privateMode
                             error:NULL];
+  BOOL newBase = ![fm fileExistsAtPath:base];
   [fm createDirectoryAtPath:base
       withIntermediateDirectories:YES
                        attributes:privateMode
@@ -475,25 +476,6 @@
         withIntermediateDirectories:YES
                          attributes:privateMode
                               error:NULL];
-  for (NSArray *link in
-       [NSArray arrayWithObjects:
-                    [NSArray arrayWithObjects:@"Source", cwd, nil],
-                    [NSArray arrayWithObjects:
-                                 @"Logs",
-                                 [@"/var/log/artemlab-services"
-                                     stringByAppendingPathComponent:identity],
-                                 nil],
-                    nil]) {
-    NSString *path =
-        [base stringByAppendingPathComponent:[link objectAtIndex:0]];
-    NSDictionary *attributes = [fm attributesOfItemAtPath:path error:NULL];
-    if ([[attributes objectForKey:NSFileType] isEqual:NSFileTypeSymbolicLink])
-      [fm removeItemAtPath:path error:NULL];
-    if (![fm fileExistsAtPath:path])
-      [fm createSymbolicLinkAtPath:path
-               withDestinationPath:[link objectAtIndex:1]
-                             error:NULL];
-  }
   NSString *runtime =
       [[NSArray arrayWithObjects:@"python", @"shell", @"executable", nil]
           objectAtIndex:[editRuntime indexOfSelectedItem]];
@@ -548,6 +530,12 @@
       [pending stringByAppendingPathComponent:
                    [identity stringByAppendingPathExtension:@"plist"]];
   if (![payload writeToFile:path atomically:YES]) {
+    if (newBase && ![fm fileExistsAtPath:[base stringByAppendingPathComponent:@"Runtime.plist"]]) {
+      rmdir([[base stringByAppendingPathComponent:@"Data"] fileSystemRepresentation]);
+      rmdir([[base stringByAppendingPathComponent:@"Backups"] fileSystemRepresentation]);
+      rmdir([base fileSystemRepresentation]);
+    }
+
     [self notice:@"Не удалось сохранить"
             text:@"Проверьте доступ к личной папке настроек."];
     return;
@@ -564,11 +552,36 @@
   [script executeAndReturnError:&error];
   [fm removeItemAtPath:path error:NULL];
   if (error) {
+    if (newBase && ![fm fileExistsAtPath:[base stringByAppendingPathComponent:@"Runtime.plist"]]) {
+      rmdir([[base stringByAppendingPathComponent:@"Data"] fileSystemRepresentation]);
+      rmdir([[base stringByAppendingPathComponent:@"Backups"] fileSystemRepresentation]);
+      rmdir([base fileSystemRepresentation]);
+    }
+
     if ([[error objectForKey:NSAppleScriptErrorNumber] intValue] != -128)
       [self notice:@"Служба не сохранена"
               text:@"Проверьте авторизацию администратора, выбранные файлы и "
                    @"журнал системы. Данные не удалялись."];
     return;
+  }
+  for (NSArray *link in
+       [NSArray arrayWithObjects:
+                    [NSArray arrayWithObjects:@"Source", cwd, nil],
+                    [NSArray arrayWithObjects:
+                                 @"Logs",
+                                 [@"/var/log/artemlab-services"
+                                     stringByAppendingPathComponent:identity],
+                                 nil],
+                    nil]) {
+    NSString *path =
+        [base stringByAppendingPathComponent:[link objectAtIndex:0]];
+    NSDictionary *attributes = [fm attributesOfItemAtPath:path error:NULL];
+    if ([[attributes objectForKey:NSFileType] isEqual:NSFileTypeSymbolicLink])
+      [fm removeItemAtPath:path error:NULL];
+    if (![fm fileExistsAtPath:path])
+      [fm createSymbolicLinkAtPath:path
+               withDestinationPath:[link objectAtIndex:1]
+                             error:NULL];
   }
   [pendingServiceSelection release];
   pendingServiceSelection =
@@ -579,12 +592,6 @@
   }
   [NSApp stopModal];
   [self refresh:nil];
-  if (editingID)
-    [operations
-        addOperation:[[[NSInvocationOperation alloc]
-                         initWithTarget:self
-                               selector:@selector(synchronizePublications:)
-                                 object:pendingServiceSelection] autorelease]];
   NSString *savedLabel =
       [@"home.artemlab.user." stringByAppendingString:identity];
   NSInteger row = 0;
@@ -599,34 +606,6 @@
   }
   [self render];
 }
-- (void)removeCustom:(NSDictionary *)service {
-  NSString *label = [service objectForKey:@"label"];
-  if (![label hasPrefix:@"home.artemlab.user."])
-    return;
-  NSAlert *alert = [[[NSAlert alloc] init] autorelease];
-  [alert setMessageText:@"Убрать вашу службу из автозапуска?"];
-  [alert setInformativeText:
-             @"Процесс остановится, конфигурация будет убрана из launchd. "
-             @"Исходники, данные и журналы останутся на месте."];
-  [alert addButtonWithTitle:@"Убрать службу"];
-  [alert addButtonWithTitle:@"Отмена"];
-  if ([alert runModal] != NSAlertFirstButtonReturn)
-    return;
-  NSAppleScript *script = [[[NSAppleScript alloc]
-      initWithSource:
-          [NSString
-              stringWithFormat:
-                  @"do shell script \"/usr/local/libexec/artemlab-services "
-                  @"remove %@\" with administrator privileges",
-                  label]] autorelease];
-  NSDictionary *error = nil;
-  [script executeAndReturnError:&error];
-  if (error && [[error objectForKey:NSAppleScriptErrorNumber] intValue] != -128)
-    [self notice:@"Не удалось убрать службу"
-            text:@"Проверьте авторизацию администратора."];
-  [self refresh:nil];
-}
-
 - (void)importProject:(id)sender {
   NSOpenPanel *panel = [NSOpenPanel openPanel];
   [panel setCanChooseFiles:NO];
@@ -635,12 +614,8 @@
   if ([panel runModal] != NSOKButton)
     return;
   NSString *folder = [panel filename];
-  [editDirectory setStringValue:folder];
-  if (![[editName stringValue] length])
-    [editName setStringValue:[folder lastPathComponent]];
   NSString *path = [folder stringByAppendingPathComponent:@"ArtemLab.json"];
-  NSData *raw = [NSData dataWithContentsOfFile:path];
-  if (raw) {
+  if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
     NSString *error = nil; // Snow Leopard Foundation has no
                            // NSJSONSerialization; use the bundled validator.
     NSTask *t = [[[NSTask alloc] init] autorelease];
@@ -668,6 +643,7 @@
             text:[m objectForKey:@"message"] ?: @"ArtemLab.json не прочитан."];
       return;
     }
+    [editDirectory setStringValue:folder];
     [editName setStringValue:[m objectForKey:@"name"]];
     [editProgram setStringValue:[m objectForKey:@"program"]];
     [editRuntime
@@ -694,6 +670,9 @@
     [editDataDirectory
         setStringValue:[m objectForKey:@"data_directory"] ?: @""];
   } else {
+    [editDirectory setStringValue:folder];
+    if (![[editName stringValue] length])
+      [editName setStringValue:[folder lastPathComponent]];
     NSString *requirements =
         [folder stringByAppendingPathComponent:@"requirements.txt"];
     if ([[NSFileManager defaultManager] fileExistsAtPath:requirements])
@@ -915,60 +894,4 @@
       [(NSButton *)v setTitle:@"Проверить настройки"];
     }
   [self notice:@"Проверка настроек" text:message];
-}
-
-- (void)synchronizePublications:(NSString *)serviceLabel {
-  NSAutoreleasePool *p = [NSAutoreleasePool new];
-  NSString *support =
-      [NSHomeDirectory() stringByAppendingPathComponent:
-                             @"Library/Application Support/CloudPub Desk"];
-  NSArray *all =
-      [NSArray arrayWithContentsOfFile:
-                   [support stringByAppendingPathComponent:@"Profiles.plist"]];
-  NSDictionary *engine = ALEngineStatus();
-  BOOL ok = engine != nil;
-  for (NSDictionary *publication in all) {
-    NSString *identity = [publication objectForKey:@"id"];
-    if ([publication objectForKey:@"adapter"] ||
-        ![[publication objectForKey:@"serviceLabel"] isEqual:serviceLabel] ||
-        ![[[[engine objectForKey:@"profiles"] objectForKey:identity]
-            objectForKey:@"running"] boolValue])
-      continue;
-    NSDictionary *stop = DeskSendControlWait([NSDictionary
-        dictionaryWithObjectsAndKeys:@"stop", @"action", identity, @"id", nil]);
-    if (![[stop objectForKey:@"ok"] boolValue]) {
-      ok = NO;
-      break;
-    }
-    BOOL stopped = NO;
-    for (int i = 0; i < 100; i++) {
-      NSDictionary *state = ALEngineStatus();
-      if (state && ![[[[state objectForKey:@"profiles"] objectForKey:identity]
-              objectForKey:@"running"] boolValue]) {
-        stopped = YES;
-        break;
-      }
-      usleep(100000);
-    }
-    if (!stopped) {
-      ok = NO;
-      break;
-    }
-    NSDictionary *start = DeskSendControlWait([NSDictionary
-        dictionaryWithObjectsAndKeys:@"start", @"action", identity, @"id",
-                                     [NSNumber numberWithBool:YES],
-                                     @"publicConfirmed", nil]);
-    if (![[start objectForKey:@"ok"] boolValue])
-      ok = NO;
-  }
-  if (!ok)
-    [self performSelectorOnMainThread:@selector(publicationSyncFailed:)
-                           withObject:nil
-                        waitUntilDone:NO];
-  [p drain];
-}
-- (void)publicationSyncFailed:(id)sender {
-  [self notice:@"Служба сохранена"
-          text:@"Её туннель не удалось переподключить. Откройте «Туннели» и "
-               @"проверьте состояние. Данные сохранены."];
 }

@@ -573,7 +573,7 @@ static NSString *TunnelBytes(double n) {
   [target
       setStringValue:
           p ? [NSString stringWithFormat:
-                            @"Доступ: %@\nПосле входа в macOS: %@ · Сеанс: %@",
+                            @"Доступ: %@\nПри включении Mac: %@ · Сеанс: %@",
                             access, automatic ? @"подключать" : @"вручную",
                             session]
             : @"Выберите службу и аккаунт CloudPub."];
@@ -585,7 +585,7 @@ static NSString *TunnelBytes(double n) {
                           [agent objectForKey:@"cpu"] ?: @"—",
                           [[agent objectForKey:@"rss_kib"] doubleValue] / 1024]
                 : @"Системная служба туннелей не отвечает — проверьте её в "
-                  @"разделе «Службы»"];
+                  @"разделе «Служебные»"];
   NSInteger hours[] = {1, 24, 168, 720};
   NSInteger selectedHours = hours[[historyPeriod indexOfSelectedItem]];
   BOOL contextChanged =
@@ -728,7 +728,7 @@ static NSString *TunnelBytes(double n) {
   NSInteger tag = [sender isKindOfClass:[NSNumber class]]
                       ? [(NSNumber *)sender integerValue]
                       : [sender tag];
-  NSDictionary *p = [self selected];
+  NSDictionary *p = [[[self selected] copy] autorelease];
   if (tag == 1) {
     [self showEditor:YES];
     return;
@@ -767,6 +767,11 @@ static NSString *TunnelBytes(double n) {
     [a addButtonWithTitle:@"Отмена"];
     if ([a runModal] != NSAlertFirstButtonReturn)
       return;
+    if (![[p objectForKey:@"publicationID"]
+        isEqual:[[self selected] objectForKey:@"publicationID"]]) {
+      [feedback setStringValue:@"Выбранный туннель изменился. Повторите действие."];
+      return;
+    }
     [self command:@"remove-publication" fields:nil token:nil];
     return;
   }
@@ -788,6 +793,11 @@ static NSString *TunnelBytes(double n) {
       [a addButtonWithTitle:@"Отмена"];
       if ([a runModal] != NSAlertFirstButtonReturn)
         return;
+    }
+    if (![[p objectForKey:@"publicationID"]
+        isEqual:[[self selected] objectForKey:@"publicationID"]]) {
+      [feedback setStringValue:@"Выбранный туннель изменился. Повторите действие."];
+      return;
     }
     [self command:running ? @"stop" : @"start" fields:nil token:nil];
   }

@@ -15,6 +15,13 @@ def sql_backup(source,destination):
     destination.chmod(0o600)
 
 def copy_tree(source,destination,allowed=None,ancestors=(),copied=None):
+    # Export verification remains usable when copied as a standalone script.
+    tools = Path(__file__).resolve().parent
+    sys.path.insert(0, str(tools.parent if tools.name == "portable" else tools))
+    from generic_backup import credential_path, credential_file
+    return _copy_tree(source,destination,credential_path,credential_file,allowed,ancestors,copied)
+
+def _copy_tree(source,destination,credential_path,credential_file,allowed,ancestors,copied):
     copied={} if copied is None else copied
     source=Path(source);allowed=source.resolve() if allowed is None else allowed;resolved=source.resolve()
     if not resolved.is_relative_to(allowed):raise RuntimeError('Ссылка выходит за пределы сохраняемой папки: '+str(source))
@@ -22,7 +29,7 @@ def copy_tree(source,destination,allowed=None,ancestors=(),copied=None):
     if source.is_dir():
         destination.mkdir(mode=0o700,parents=True,exist_ok=True)
         for child in sorted(source.iterdir()):
-            if child.name in SKIP:continue
+            if child.name in SKIP or credential_path(child.relative_to(allowed)):continue
             # Only SQLite sidecars are redundant with an online database copy.
             # Ordinary files and directories can legitimately share these suffixes.
             if child.is_file()and not child.is_symlink()and child.name.endswith(('-wal','-shm','-journal')):
@@ -30,8 +37,10 @@ def copy_tree(source,destination,allowed=None,ancestors=(),copied=None):
                 if database.is_file()and database.resolve().is_relative_to(allowed):
                     with database.open('rb')as stream:
                         if stream.read(16)==b'SQLite format 3\x00':continue
-            copy_tree(child,destination/child.name,allowed,ancestors+(resolved,),copied)
+            _copy_tree(child,destination/child.name,credential_path,credential_file,allowed,ancestors+(resolved,),copied)
     elif source.is_file():
+        if credential_path(Path(source.name)) or credential_path(resolved.relative_to(allowed)) or credential_file(source):
+            return
         with source.open('rb')as f:header=f.read(16)
         if header==b'SQLite format 3\x00':sql_backup(resolved,destination)
         else:
@@ -120,10 +129,11 @@ def write(path,text):path.write_text(text);path.chmod(0o600)
 
 def application(home,root,key):
     title,folder=NAMES[key];live=home/'Servers'/folder;app=root/title;app.mkdir()
-    for old,new in [('Source','Код'),('Data','Данные'),('Config','Настройки'),('Backups','Резервные копии')]:
+    for old,new in [('Source','Код'),('Data','Данные'),('Config','Настройки')]:
         copy_tree(live/old,app/new)
-    job=Path('/Library/LaunchDaemons')/('home.artemlab.'+('voice-journal'if key=='journal'else'task-tracker')+'.plist')
-    copy_tree(job,app/'Настройки'/'Исходное задание launchd.plist')
+    if key == 'tasks':
+        from generic_backup import clear_task_credentials
+        clear_task_credentials(app/'Данные/spisok.sqlite3')
     if key=='tasks':
         support=app/'Служебные компоненты';support.mkdir()
         for name in ['run-task-tls.py','local_journal.py']:copy_tree(home/'Servers/Tools'/name,support/name)
@@ -148,13 +158,13 @@ p.add_argument('--port',type=int,required=True);a=p.parse_args();root=Path(__fil
 Можно скопировать всю эту папку на флешку. Здесь нет ссылок на рабочие каталоги.
 Данные — базы SQLite, вложения, файлы обновлений и внутренние данные приложения.
 Для просмотра — читаемый экспорт записей/задач. Это представление, не второе хранилище.
-Код — исходный код приложения. Настройки — сертификаты, токены, оригинальное задание launchd.
-Резервные копии — прежние снимки данных. Их не нужно смешивать с текущей папкой Данные.
-Копия приватная: содержит реальные данные и ключи, не публикуйте её в GitHub.
+Код — исходный код приложения. Настройки содержат публичные сертификаты и обычные файлы конфигурации.
+Для запуска подготовьте новый локальный TLS-сертификат и ключ в «Настройки».
+Для входа задайте новый токен приложения. Старые копии и учётные данные не переносятся.
+Копия содержит частные рабочие данные. Храните её в закрытом хранилище.
 Для локальной проверки нужен Python 3.12 с SSL. Например:
 /opt/local/bin/python3.12 "Запустить локально.py" --port {18787 if key=='journal'else 18788}
-Запуск не устанавливает службу и не создаёт CloudPub-туннель. Оригинальный launchd-файл
-содержит старые абсолютные пути: не загружайте его без адаптации на другом компьютере.
+Запуск не устанавливает службу и не создаёт CloudPub-туннель.
 Базы скопированы SQLite Online Backup и проверены integrity_check. Несколько баз
 снимаются последовательно, общей транзакции между приложениями не существует.
 ''')
@@ -163,7 +173,6 @@ def vault(home,root):
     app=root/'Хранилище репозиториев';app.mkdir()
     copy_tree(Path('/Shared Items/Projects/RepoVault'),app/'Код')
     copy_tree(home/'Library/Application Support/ArtemLab/RepoVault',app/'Данные и настройки')
-    copy_tree(Path('/Library/LaunchDaemons/home.artemlab.repovault.plist'),app/'Исходное задание launchd.plist')
     archives=app/'Репозитории';archives.mkdir()
     base=Path('/Shared Items/Backups/GitHub')
     for folder in sorted(base.glob('*/*')):
@@ -186,7 +195,8 @@ def vault(home,root):
 Репозитории/<владелец>/<название>/Файлы — обычные файлы последнего сохранённого дерева.
 История.git — самостоятельный Git-архив всей сохранённой истории, без hardlink/alternates.
 Чтобы получить обычный Git-репозиторий: git clone "История.git" "Рабочая копия".
-Данные и настройки — проверенная SQLite-база, ключи и настройки аккаунта; храните приватно.
+Данные и настройки — проверенная SQLite-база и обычные настройки. Создайте новые учётные данные при установке.
+История Git содержит всё, что вошло в коммиты. Храните её как исходные приватные репозитории.
 Код — исходники без машинозависимого .venv. Для запуска установите Python 3.12,
 зависимости из requirements.lock и Git. Переменные VAULT_STATE и VAULT_ROOT задают
 папки данных и архива. Сертификаты/порты и задание launchd требуют адаптации.

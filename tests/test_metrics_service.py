@@ -9,6 +9,8 @@ class MetricsProtocol(unittest.TestCase):
   m=Mock()
   for action in ('backup-now','restore','stop','sample','serve','../../file'):
    with self.assertRaises(ValueError):service.dispatch({'action':action},m)
+  with self.assertRaises(ValueError):
+   service.dispatch({'action':'backups','params':{'save_policy':True}},m)
   m.data.metadata.assert_not_called()
  def test_private_protocol_handles_fragmented_frames_and_returns_snapshot(self):
   left,right=socket.socketpair();m=SimpleNamespace(_LAST_STATUS={},read_state=lambda **kwargs:{'ok':True,'services':[]})

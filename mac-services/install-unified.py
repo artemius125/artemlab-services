@@ -1,6 +1,9 @@
 #!/opt/local/bin/python3.12 -I
-"""Install a reviewed build with a root-only rollback; does not restart services."""
+"""Install a reviewed build with a root-only rollback and optional activation."""
 import argparse
+import fcntl
+import runpy
+import stat
 from pathlib import Path
 import os
 import plistlib
@@ -35,6 +38,8 @@ def replace_bytes(path, content, mode):
         with os.fdopen(fd, 'wb') as output:
             os.fchmod(fd, mode)
             output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -54,14 +59,36 @@ def restore_files(rollback, writes, user):
                 replace_bytes(dst, previous, mode)
 
 
+def installation_lock():
+    parent = Path('/var/db/artemlab-services')
+    parent.mkdir(mode=0o700, exist_ok=True)
+    info = parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid or info.st_mode & 0o022:
+        raise ValueError('Unsafe installation lock directory')
+    fd = os.open(parent/'install.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    lock = os.fdopen(fd, 'a+b')
+    info = os.fstat(lock.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_nlink != 1:
+        lock.close()
+        raise ValueError('Unsafe installation lock')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--source',type=Path,required=True,help='Repository/source folder')
     parser.add_argument('--build',type=Path,required=True,help='Folder containing the signed .app')
     parser.add_argument('--user',required=True)
     parser.add_argument('--update-cooling',action='store_true',help='Replace the configured Macmini3,1 cooling executable for its next restart')
+    parser.add_argument('--activate', action='store_true', help='Switch and verify the existing system jobs')
     args=parser.parse_args()
     if os.geteuid()!=0:raise SystemExit('Administrator required')
+    with installation_lock():
+        install(args)
+
+
+def install(args):
     user=pwd.getpwnam(args.user)
     if user.pw_uid<500:raise ValueError('Use a regular service account')
     home=Path(user.pw_dir)
@@ -71,19 +98,21 @@ def main():
     for bundle in(new,new/helper):subprocess.run(['/usr/bin/codesign','-v',str(bundle)],check=True)
     info=plistlib.loads((new/'Contents/Info.plist').read_bytes())
     if info['CFBundleIdentifier']!='home.artemlab.ServiceDesk':raise ValueError('Wrong application')
-    rollback=Path('/var/root/artemlab-security-backups')/('unified-'+info['CFBundleShortVersionString']+'-'+str(time.time_ns()))
+    rollback_root = Path('/var/root/artemlab-security-backups')
+    rollback_root.mkdir(mode=0o700, exist_ok=True)
+    st = rollback_root.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid or st.st_mode & 0o077:
+        raise ValueError('Unsafe rollback directory')
+    rollback = rollback_root/('unified-'+info['CFBundleShortVersionString']+'-'+str(time.time_ns()))
     rollback.mkdir(mode=0o700)
     app=Path('/Applications/Сервисы ArtemLab.app')
     pending=app.with_name(app.name+'.install-pending')
     if pending.exists():raise ValueError('A previous installation is incomplete')
-    shutil.copytree(new,pending,symlinks=True)
-    for path in (pending, *pending.rglob('*')):
-        if path.is_symlink() and not path.resolve(strict=True).is_relative_to(pending):
-            raise ValueError('Unexpected external bundle link')
-        os.lchown(path, 0, 0)
     writes = []
     app_moved = False
     new_installed = False
+    manifest = rollback/'Installed-files.plist'
+    replace_bytes(manifest, plistlib.dumps(writes), 0o600)
 
     def replace(src, dst, mode, user_file=False):
         content = src.read_bytes()
@@ -101,10 +130,23 @@ def main():
             saved.parent.mkdir(parents=True, exist_ok=True)
             saved.write_bytes(prior)
         entry = dict(path=str(dst), user_file=user_file, existed=prior is not None, mode=previous_mode)
+        writes.append(entry)
+        replace_bytes(manifest, plistlib.dumps(writes), 0o600)
         with file_owner(user if user_file else None):
             replace_bytes(dst, content, mode)
-        writes.append(entry)
     try:
+        shutil.copytree(new,pending,symlinks=True)
+        for path in (pending, *pending.rglob('*')):
+            if path.is_symlink() and not path.resolve(strict=True).is_relative_to(pending):
+                raise ValueError('Unexpected external bundle link')
+            os.lchown(path, 0, 0)
+        if args.activate:
+            configured = Path('/Library/Application Support/ArtemLab/Installation.plist')
+            if not app.is_dir() or not configured.is_file() or plistlib.loads(configured.read_bytes()).get('UserName') != args.user:
+                raise ValueError('Для обновления нужна рабочая установка ArtemLab этого пользователя.')
+            subprocess.run(['/usr/bin/sudo', '-u', user.pw_name, '-H',
+                            str(pending/helper/'Contents/MacOS/TunnelAgent'), '--check-credentials'],
+                           check=True, timeout=20)
         installation=Path('/Library/Application Support/ArtemLab')
         installation.mkdir(exist_ok=True,mode=0o755)
         if installation.is_symlink()or installation.stat().st_uid!=0 or installation.stat().st_mode&0o022:raise ValueError('Unsafe installation directory')
@@ -112,6 +154,12 @@ def main():
         settings['UserName']=user.pw_name
         config=rollback/'New-installation.plist';config.write_bytes(plistlib.dumps(settings));config.chmod(0o644)
         replace(config,installation/'Installation.plist',0o644)
+        old_identity = app/helper/'Contents/Resources/cloudpub-identity.json'
+        new_identity = home/'Library/Application Support/CloudPub Desk/LegacyRoutes.json'
+        if old_identity.is_file() and not new_identity.exists():
+            if old_identity.is_symlink() or old_identity.stat().st_uid != 0:
+                raise ValueError('Unsafe legacy identity in existing application')
+            replace(old_identity,new_identity,0o600,True)
         replace(source/'service_runtime.py',Path('/usr/local/libexec/service_runtime.py'),0o644)
         replace(source/'service-control.py',Path('/usr/local/libexec/artemlab-services.py'),0o755)
         replace(args.build.resolve()/'artemlab-service-status',Path('/usr/local/libexec/artemlab-service-status'),0o755)
@@ -133,11 +181,15 @@ def main():
         pending.rename(app)
         new_installed = True
         subprocess.run(['/usr/bin/codesign','-v',str(app)],check=True)
-        (rollback/'Installed-files.plist').write_bytes(plistlib.dumps(writes))
+        if args.activate:
+            activate = runpy.run_path(str(source/'configure-system-tunnels.py'))['activate']
+            activate(rollback)
     except BaseException:
-        if new_installed and app.exists():shutil.rmtree(app)
-        if app_moved:
-            (rollback/app.name).rename(app)
+        if not (rollback/'Activation-restored').exists():
+            if new_installed and app.exists():
+                shutil.rmtree(app)
+            if app_moved and (rollback/app.name).exists():
+                (rollback/app.name).rename(app)
         if pending.exists():shutil.rmtree(pending)
         restore_files(rollback, writes, user)
         raise

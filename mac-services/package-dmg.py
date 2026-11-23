@@ -7,6 +7,7 @@ import plistlib
 import shutil
 import subprocess
 import tempfile
+import tarfile
 
 
 APP_NAME = 'Сервисы ArtemLab.app'
@@ -24,50 +25,19 @@ INSTALLER_SCRIPT = '''on run
     try
         set installerPath to POSIX path of (path to me)
         set imageRoot to do shell script "/usr/bin/dirname " & quoted form of installerPath
-        set helper to imageRoot & "/.artemlab/install.sh"
-        set helperCommand to "/bin/bash " & quoted form of helper
-        do shell script (helperCommand & " --check")
+        set supportPath to quoted form of (imageRoot & "/.artemlab")
+        set verifier to "/usr/local/libexec/artemlab-install-verified"
+        do shell script (verifier & " check " & supportPath)
         set accountName to do shell script "/usr/bin/id -un"
-        display dialog "Обновить Сервисы ArtemLab? Установщик сохранит прежнюю сборку для отката." with title "Сервисы ArtemLab" buttons {"Отмена", "Установить"} default button "Установить" cancel button "Отмена" with icon note
-        set installResult to do shell script (helperCommand & " --install " & quoted form of accountName) with administrator privileges
-        display dialog "Обновление установлено. Для запуска новой версии и настройки Связки ключей откройте инструкцию на диске." & return & return & installResult with title "Сервисы ArtemLab" buttons {"Готово", "Открыть инструкцию"} default button "Открыть инструкцию"
-        if button returned of result is "Открыть инструкцию" then
-            do shell script "/usr/bin/open " & quoted form of (imageRoot & "/Прочитайте.txt")
-        end if
+        display dialog "Обновить Сервисы ArtemLab? При переключении перезапустятся контроллер туннелей и сборщик метрик." with title "Сервисы ArtemLab" buttons {"Отмена", "Установить"} default button "Установить" cancel button "Отмена"
+        set installResult to do shell script (verifier & " install " & supportPath & " " & quoted form of accountName) with administrator privileges
+        display dialog "Обновление установлено, фоновые службы ответили на проверку." & return & return & installResult with title "Сервисы ArtemLab" buttons {"Готово"}
     on error messageText number errorNumber
         if errorNumber is not -128 then
             display dialog messageText with title "Установка Сервисов ArtemLab" buttons {"Закрыть"} default button "Закрыть" with icon stop
         end if
     end try
 end run
-'''
-
-INSTALL_HELPER = '''#!/bin/bash
-set -eu
-
-support=$(cd -P -- "$(/usr/bin/dirname "$0")" && pwd)
-python=/opt/local/bin/python3.12
-
-case "${1:-}" in
-    --check)
-        if [ ! -x "$python" ]; then
-            /bin/echo "Требуется Python 3.12 из MacPorts ($python)." >&2
-            exit 1
-        fi
-        if [ ! -d "$HOME/Servers/Tools" ] ||
-           [ ! -f "/Library/Application Support/ArtemLab/Installation.plist" ]; then
-            /bin/echo "Этот установщик обновляет настроенную систему ArtemLab. См. инструкцию на диске." >&2
-            exit 1
-        fi
-        /usr/bin/codesign -v "$support/build/Сервисы ArtemLab.app"
-        ;;
-    --install)
-        [ "$#" -eq 2 ] && [ "$(/usr/bin/id -u)" -eq 0 ] || exit 77
-        exec "$python" -I -B "$support/mac-services/install-unified.py" \
-            --source "$support" --build "$support/build" --user "$2"
-        ;;
-    *) exit 64 ;;
-esac
 '''
 
 INSTRUCTIONS = '''Сервисы ArtemLab {version}
@@ -78,23 +48,21 @@ CloudPub нужен для внешнего доступа по желанию.
 
 Как обновить ArtemLab
 
-1. Убедитесь, что Python 3.12 из MacPorts доступен по пути
-   /opt/local/bin/python3.12.
-2. Закройте окно «Сервисы ArtemLab». Приложения продолжат работать.
-3. На этом диске откройте «Установить Сервисы ArtemLab» и подтвердите
-   установку паролем администратора. Установщик обновит панель и
-   системные помощники. Путь к откату появится после установки.
-4. В руководстве ниже откройте «Сборка и установка», чтобы обновить
-   разрешения системной Связки ключей и проверить фоновые компоненты
-   перед их перезапуском. Затем откройте панель из «Программ».
+1. Сверьте SHA-256 образа со страницей выпуска в приватном GitHub.
+2. Убедитесь, что на Mac настроен доверенный проверяющий скрипт ArtemLab
+   и открыт ключ этого выпуска. Первичное развёртывание описано в репозитории.
+3. Закройте панель. Запустите «Установить Сервисы ArtemLab» и подтвердите
+   установку. Контроллер переподключит автоматические туннели.
+4. Откройте панель из «Программ».
 
-Установщик рассчитан на Mac с настроенной системой ArtemLab.
+Образ обновляет существующую установку на Mac с Python 3.12 из MacPorts.
 Руководство:
 https://github.com/artemius125/artemlab-services/blob/main/mac-services/README.md
 
-Для обслуживания из Терминала
+Установка через доверенный скрипт из Терминала:
 
-  sudo -H /bin/bash "/Volumes/Сервисы ArtemLab {version}/.artemlab/install.sh" --install "$(id -un)"
+  sudo /usr/local/libexec/artemlab-install-verified install "/Volumes/Сервисы ArtemLab {version}/.artemlab" "$(id -un)"
+
 '''
 
 
@@ -108,7 +76,18 @@ def signed_app(bundle):
         str(bundle / 'Contents/Helpers/ArtemLab Tunnel Agent.app'))
 
 
-def package(build, output, source):
+def prepare(build, archive, source):
+    bundle = build / APP_NAME
+    signed_app(bundle)
+    with tarfile.open(archive, 'x:gz') as output:
+        output.add(bundle, arcname='build/'+APP_NAME)
+        for name in ('artemlab-service-status', 'artemlab-cooling'):
+            output.add(build/name, arcname='build/'+name)
+        for name in SUPPORT_FILES:
+            output.add(source/'mac-services'/name, arcname='mac-services/'+name)
+
+
+def package(build, output, archive, signature):
     bundle = build / APP_NAME
     signed_app(bundle)
     info = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())
@@ -120,22 +99,10 @@ def package(build, output, source):
     with tempfile.TemporaryDirectory(prefix='artemlab-dmg-') as folder:
         staging = Path(folder) / 'volume'
         staging.mkdir()
-        run('/usr/bin/ditto', str(bundle), str(staging / APP_NAME))
         support = staging / '.artemlab'
-        binaries = support / 'build'
-        binaries.mkdir(parents=True)
-        (binaries / APP_NAME).symlink_to(Path('../..') / APP_NAME)
-        for name in ('artemlab-service-status', 'artemlab-cooling'):
-            shutil.copy2(build / name, binaries / name)
-
-        for name in SUPPORT_FILES:
-            relpath = Path('mac-services') / name
-            target = support / relpath
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source / relpath, target)
-        for name in ('LICENSE', 'NOTICE'):
-            shutil.copy2(source / name, support / name)
-        (support / 'install.sh').write_text(INSTALL_HELPER, encoding='utf-8')
+        support.mkdir()
+        shutil.copy2(archive, support/'payload.tar.gz')
+        shutil.copy2(signature, support/'payload.sha256.sig')
         (staging / 'Прочитайте.txt').write_text(
             INSTRUCTIONS.format(version=version), encoding='utf-8')
 
@@ -167,12 +134,18 @@ def package(build, output, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--payload', type=Path, required=True)
+    parser.add_argument('--signature', type=Path)
+    parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    if args.output.suffix != '.dmg':
-        parser.error('--output must end in .dmg')
-    package(args.build.resolve(strict=True), args.output.resolve(),
-            Path(__file__).resolve().parents[1])
+    build = args.build.resolve(strict=True)
+    if not args.output and not args.signature:
+        prepare(build, args.payload.resolve(), Path(__file__).resolve().parents[1])
+    elif args.output and args.signature and args.output.suffix == '.dmg':
+        package(build, args.output.resolve(), args.payload.resolve(strict=True),
+                args.signature.resolve(strict=True))
+    else:
+        parser.error('Provide both --signature and --output ending in .dmg to package.')
 
 
 if __name__ == '__main__':

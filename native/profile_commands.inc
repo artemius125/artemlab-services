@@ -1,3 +1,44 @@
+static BOOL SealProfile(NSMutableDictionary *profile, BOOL legacyDefaults) {
+  if (legacyDefaults && ![profile objectForKey:@"signatureVersion"]) {
+    [profile setObject:[NSNumber numberWithBool:[profile objectForKey:@"adapter"] != nil] forKey:@"continuous"];
+    [profile setObject:[NSNumber numberWithInt:5] forKey:@"minutes"];
+  }
+  NSData *signature = DeskSignProfile(profile);
+  if (!signature)
+    return NO;
+  [profile setObject:[NSNumber numberWithInt:2] forKey:@"signatureVersion"];
+  [profile setObject:signature forKey:@"securitySignature"];
+  return YES;
+}
+
+static NSDictionary *ProfileWriteFailed(void) {
+  return [NSDictionary dictionaryWithObjectsAndKeys:
+      [NSNumber numberWithBool:NO], @"ok",
+      @"Не удалось записать настройки профилей.", @"message", nil];
+}
+
+- (BOOL)commitProfile:(NSMutableDictionary *)next replacing:(NSMutableDictionary *)previous {
+  NSMutableArray *original = [profiles mutableCopy];
+  if (previous) {
+    NSUInteger index = [profiles indexOfObjectIdenticalTo:previous];
+    if (index == NSNotFound) {
+      [original release];
+      return NO;
+    }
+    if (next)
+      [profiles replaceObjectAtIndex:index withObject:next];
+    else
+      [profiles removeObjectAtIndex:index];
+  } else {
+    [profiles addObject:next];
+  }
+  BOOL saved = [self persist];
+  if (!saved)
+    [profiles setArray:original];
+  [original release];
+  return saved;
+}
+
 - (NSDictionary *)deletePublication:(NSDictionary *)request {
   if (![[request objectForKey:@"remoteRemoved"] boolValue])
     return [NSDictionary dictionaryWithObjectsAndKeys:
@@ -34,21 +75,12 @@
     [disabled addObject:route];
   [copy setObject:removed forKey:@"removedRoutes"];
   [copy setObject:disabled forKey:@"disabledRoutes"];
-  NSData *signature = DeskSignProfile(copy);
-  if (!signature)
-    return [NSDictionary
-        dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
-                                     @"Не удалось сохранить удаление.",
-                                     @"message", nil];
-  [copy setObject:signature forKey:@"securitySignature"];
-  [profiles replaceObjectAtIndex:[profiles indexOfObjectIdenticalTo:profile]
-                      withObject:copy];
-  [self persist];
-  if ([removed count] >= 2) {
+  BOOL last = [removed count] >= 2;
+  if ((!last && !SealProfile(copy, YES)) ||
+      ![self commitProfile:last ? nil : copy replacing:profile])
+    return ProfileWriteFailed();
+  if (last)
     [self stopID:identity];
-    [profiles removeObjectIdenticalTo:copy];
-    [self persist];
-  }
   return [NSDictionary
       dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok",
                                    @"Туннель убран; служба и данные сохранены.",
@@ -63,8 +95,7 @@
   for (NSMutableDictionary *p in profiles)
     if ([[p objectForKey:@"id"] isEqual:identity])
       profile = p;
-  if (profile && [profile objectForKey:@"securitySignature"] &&
-      !DeskProfileTrusted(profile))
+  if (profile && !DeskProfileTrusted(profile))
     return [NSDictionary
         dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
                                      @"Подпись настроек повреждена. Сначала "
@@ -83,14 +114,8 @@
   if (!paired) {
     NSMutableDictionary *copy = [[profile mutableCopy] autorelease];
     [copy setObject:automatic forKey:@"autoResume"];
-    NSData *sig = DeskSignProfile(copy);
-    if (!sig)
-      return [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:NO]
-                                         forKey:@"ok"];
-    [copy setObject:sig forKey:@"securitySignature"];
-    [profiles replaceObjectAtIndex:[profiles indexOfObjectIdenticalTo:profile]
-                        withObject:copy];
-    [self persist];
+    if (!SealProfile(copy, YES) || ![self commitProfile:copy replacing:profile])
+      return ProfileWriteFailed();
     return [NSDictionary
         dictionaryWithObjectsAndKeys:
             [NSNumber numberWithBool:YES], @"ok",
@@ -119,16 +144,8 @@
   [policy setObject:automatic forKey:route];
   [copy setObject:policy forKey:@"routeAutomatic"];
   [copy setObject:[NSNumber numberWithBool:YES] forKey:@"autoResume"];
-  NSData *sig = DeskSignProfile(copy);
-  if (!sig)
-    return [NSDictionary
-        dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
-                                     @"Не удалось подписать настройки.",
-                                     @"message", nil];
-  [copy setObject:sig forKey:@"securitySignature"];
-  [profiles replaceObjectAtIndex:[profiles indexOfObjectIdenticalTo:profile]
-                      withObject:copy];
-  [self persist];
+  if (!SealProfile(copy, YES) || ![self commitProfile:copy replacing:profile])
+    return ProfileWriteFailed();
   return [NSDictionary
       dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], @"ok",
                                    @"Автоподключение этой службы сохранено.",
@@ -155,8 +172,7 @@
   for (NSMutableDictionary *p in profiles)
     if ([[p objectForKey:@"id"] isEqual:identity])
       profile = p;
-  if (profile && [profile objectForKey:@"securitySignature"] &&
-      !DeskProfileTrusted(profile))
+  if (profile && !DeskProfileTrusted(profile))
     return [NSDictionary
         dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
                                      @"Подпись настроек повреждена. Сначала "
@@ -295,19 +311,8 @@
     [profile setObject:users forKey:@"users"];
     [profile setObject:authMode forKey:@"auth"];
   }
-  NSData *signature = DeskSignProfile(profile);
-  if (!signature)
-    return [NSDictionary
-        dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:NO], @"ok",
-                                     @"Не удалось подписать настройки.",
-                                     @"message", nil];
-  [profile setObject:signature forKey:@"securitySignature"];
-  if (original)
-    [profiles replaceObjectAtIndex:[profiles indexOfObjectIdenticalTo:original]
-                        withObject:profile];
-  else
-    [profiles addObject:profile];
-  [self persist];
+  if (!SealProfile(profile, NO) || ![self commitProfile:profile replacing:original])
+    return ProfileWriteFailed();
   return [NSDictionary
       dictionaryWithObjectsAndKeys:
           [NSNumber numberWithBool:YES], @"ok",
@@ -335,8 +340,8 @@
                              @"message", nil];
   // Accounts have independent lifetimes; removing a publication never removes a
   // shared token.
-  [profiles removeObjectIdenticalTo:found];
-  [self persist];
+  if (![self commitProfile:nil replacing:found])
+    return ProfileWriteFailed();
   return [NSDictionary dictionaryWithObjectsAndKeys:
                            [NSNumber numberWithBool:YES], @"ok",
                            @"Профиль удалён. Локальная служба не изменялась.",

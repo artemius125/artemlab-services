@@ -38,7 +38,7 @@ static NSDictionary *ServiceJob(NSString *l) {
   NSMutableArray *profiles, *controlNonces;
   NSMutableDictionary *tasks, *handles, *buffers, *logs, *statuses, *urls, *inputs, *controlReceipts;
   NSInteger selectedIndex;
-  BOOL quitting, suppressPublicPrompt;
+  BOOL quitting;
   NSTimer *shutdownTimer;
   BOOL controlRetryPending;
 }
@@ -47,7 +47,7 @@ static NSDictionary *ServiceJob(NSString *l) {
 - (void)taskEnded:(NSNotification *)n;
 - (void)start:(id)s;
 - (void)stopID:(NSString *)i;
-- (void)persist;
+- (BOOL)persist;
 - (void)deskPollControl:(id)s;
 - (void)finishShutdown:(id)s;
 - (void)tick:(id)s;
@@ -104,10 +104,10 @@ static NSDictionary *ServiceJob(NSString *l) {
   if (i)
     [statuses setObject:[NSString stringWithFormat:@"Ошибка — %@: %@", title, text] forKey:i];
 }
-- (void)persist {
-  NSString *p = [SupportPath() stringByAppendingPathComponent:@"Profiles.plist"];
-  [profiles writeToFile:p atomically:YES];
-  chmod([p fileSystemRepresentation], 0600);
+- (BOOL)persist {
+  NSString *path = [SupportPath() stringByAppendingPathComponent:@"Profiles.plist"];
+  // umask(077) in main applies to the temporary file used for the atomic write.
+  return [profiles writeToFile:path atomically:YES];
 }
 - (void)start:(id)sender {
   NSMutableDictionary *p = [self selected];
@@ -122,9 +122,14 @@ static NSDictionary *ServiceJob(NSString *l) {
     [statuses setObject:@"Ошибка — подпись настроек повреждена" forKey:pid];
     return;
   }
-  if ([p objectForKey:@"serviceLabel"] && !ServiceJob([p objectForKey:@"serviceLabel"])) {
-    [statuses setObject:@"Ошибка — служба не найдена" forKey:pid];
-    return;
+  NSString *label = [p objectForKey:@"serviceLabel"];
+  if (label && ![p objectForKey:@"adapter"]) {
+    NSDictionary *job = ServiceJob(label);
+    NSString *port = [[job objectForKey:@"EnvironmentVariables"] objectForKey:@"ARTEMLAB_SERVICE_PORT"];
+    if (!job || [port intValue] != [[p objectForKey:@"port"] intValue]) {
+      [statuses setObject:@"Ошибка — проверьте порт службы в настройках туннеля" forKey:pid];
+      return;
+    }
   }
   if ([tasks count] >= 16) {
     [self alert:@"Лимит соединений" text:@"Достигнут предел 16 соединений."];
@@ -172,7 +177,9 @@ static NSDictionary *ServiceJob(NSString *l) {
     [cfg setObject:[origin objectForKey:@"ARTEMLAB_ORIGIN_CA"] ?: @"" forKey:@"origin_ca"];
   }
   int seconds =
-      [[p objectForKey:@"continuous"] boolValue] ? 0 : [[p objectForKey:@"minutes"] intValue] * 60;
+      [p objectForKey:@"signatureVersion"]
+          ? ([[p objectForKey:@"continuous"] boolValue] ? 0 : [[p objectForKey:@"minutes"] intValue] * 60)
+          : ([p objectForKey:@"adapter"] ? 0 : 5 * 60);
   NSMutableDictionary *payload = [NSMutableDictionary
       dictionaryWithObjectsAndKeys:cfg, @"config", [p objectForKey:@"port"], @"port",
                                    [NSNumber numberWithInt:seconds], @"seconds",
@@ -280,13 +287,13 @@ static NSDictionary *ServiceJob(NSString *l) {
         evaluateWithObject:guid];
     if (valid)
       for (NSMutableDictionary *p in profiles)
-        if ([[p objectForKey:@"id"] isEqual:pid] &&
+        if ([[p objectForKey:@"id"] isEqual:pid] && DeskProfileTrusted(p) &&
             ![[p objectForKey:@"adapter"] isEqual:@"personal-apps"]) {
-          [p setObject:guid forKey:@"remoteGUID"];
-          NSData *signature = DeskSignProfile(p);
-          if (signature)
-            [p setObject:signature forKey:@"securitySignature"];
-          [self persist];
+          NSMutableDictionary *copy = [[p mutableCopy] autorelease];
+          [copy setObject:guid forKey:@"remoteGUID"];
+          if (SealProfile(copy, YES) && ![self commitProfile:copy replacing:p])
+            [statuses setObject:@"Ошибка — идентификатор адреса не записан" forKey:pid];
+          break;
         }
     return;
   }
@@ -458,17 +465,19 @@ static NSDictionary *ServiceJob(NSString *l) {
         else
           [disabled addObject:g];
       }
-      [p setObject:disabled forKey:@"disabledRoutes"];
-      NSData *sig = DeskSignProfile(p);
-      if (sig)
-        [p setObject:sig forKey:@"securitySignature"];
+      if (![[p objectForKey:@"disabledRoutes"] isEqual:disabled]) {
+        NSMutableDictionary *copy = [[p mutableCopy] autorelease];
+        [copy setObject:disabled forKey:@"disabledRoutes"];
+        if (!SealProfile(copy, YES) || ![self commitProfile:copy replacing:p])
+          continue;
+        p = copy;
+      }
     }
     if (automatic && [[p objectForKey:@"hasToken"] boolValue]) {
       [self selectProfileAtIndex:i];
       [self start:nil];
     }
   }
-  [self persist];
 }
 - (void)finishShutdown:(id)timer {
   if (timer)

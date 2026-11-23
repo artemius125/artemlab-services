@@ -26,9 +26,9 @@ class WorkspaceData(unittest.TestCase):
   (self.root/'Voice Journal/Source/private').mkdir();(self.root/'Voice Journal/Source/private/hidden.py').write_text('SECRET')
   self.meta=d.metadata('home.artemlab.voice-journal')
  def test_log_reader_redacts_exact_and_structured_credentials(self):
-  p=self.root/'log';p.write_text('normal message\nAuthorization: Bearer TOKEN_FIXTURE_SECRET_12345\npassword=hidden-pass\n{"api_key":"private-key"}\nERROR test problem')
+  p=self.root/'log';p.write_text('normal message\nAuthorization: Bearer TOKEN_FIXTURE_SECRET_12345\npassword=hidden-pass\n{"api_key":"private-key"}\nAuthorization: Basic QXV0aEZpeHR1cmU=\nERROR test problem')
   meta=dict(self.meta,logs=[{'path':str(p),'name':'Тест'}]);text=d.redact(p.read_text())
-  for secret in['TOKEN_FIXTURE_SECRET_12345','hidden-pass','private-key']:self.assertNotIn(secret,text)
+  for secret in['TOKEN_FIXTURE_SECRET_12345','hidden-pass','private-key','QXV0aEZpeHR1cmU=']:self.assertNotIn(secret,text)
   self.assertIn('normal message',text)
  def make_backup(self):
   with contextlib.redirect_stdout(io.StringIO()):return backup.backup('journal')

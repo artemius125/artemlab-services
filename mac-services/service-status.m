@@ -93,7 +93,7 @@ int main(int argc,char **argv) {
     if ([label hasPrefix:@"home.artemlab.user."]) {
       [row setObject:[NSNumber numberWithBool:YES]forKey:@"custom"];
       [row setObject:[d objectForKey:@"Comment"]?:label forKey:@"display_name"];
-      [row setObject:[[home stringByAppendingPathComponent:@"Servers/Custom"]stringByAppendingPathComponent:[label substringFromIndex:18]]forKey:@"directory"];
+      [row setObject:[[home stringByAppendingPathComponent:@"Servers/Custom"]stringByAppendingPathComponent:[label substringFromIndex:[@"home.artemlab.user." length]]]forKey:@"directory"];
       [row setObject:[d objectForKey:@"WorkingDirectory"]?:@"" forKey:@"working_dir"];
       id env=[d objectForKey:@"EnvironmentVariables"];
       [row setObject:[NSNumber numberWithInt:[env isKindOfClass:[NSDictionary class]]?[[env objectForKey:@"ARTEMLAB_SERVICE_PORT"]intValue]:0]forKey:@"local_port"];

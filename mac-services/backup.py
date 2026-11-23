@@ -199,8 +199,8 @@ def backup(key):
                 a.backup(b)
                 if b.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise RuntimeError('SQLite integrity check failed')
             os.chmod(staging/name,0o600)
-        if(base/'Config').exists():shutil.copytree(base/'Config',staging/'Config')
-        if(data/'api-token').exists():shutil.copy2(data/'api-token',staging/'api-token')
+        if key == 'tasks':
+            generic_backup.clear_task_credentials(staging/'spisok.sqlite3')
         atomic_plist(staging/'COMPLETE.plist',{'verified':True,'files':names,'application':key})
         if cfg['max_bytes']:
             retained=sum(snapshot_size(path) for path in owned_snapshots(key,dest)
@@ -216,14 +216,54 @@ def backup(key):
     print('BACKUP_OK',key,destination)
     return destination
 
-def complete(key,path):
+def archive_destinations(key):
+    current = Path(policy(key)['destination'])
+    previous = state_for(key).get('directory')
+    history = read_mapping(ROOT/'Tools/Backup-destinations.plist').get(key, ())
+    locations = [current, default_destination(key), *(Path(entry) for entry in history)]
+    if previous:
+        locations.append(Path(previous).parent)
+    return tuple(dict.fromkeys(locations))
+
+
+def snapshot_metadata(key, path):
+    # Legacy markers without an owner are valid only in the dedicated app archive.
+    if (not path.is_absolute() or path.resolve() != path or
+        not SNAPSHOT_NAME.fullmatch(path.name) or not path.is_dir()):
+        return None
+    marker = path/'COMPLETE.plist'
+    if marker.is_symlink():
+        return None
     try:
-        if path.is_symlink()or(path/'COMPLETE.plist').is_symlink():return False
-        m=plistlib.loads((path/'COMPLETE.plist').read_bytes());names=APPS[key][1]
-        if not isinstance(m,dict)or m.get('application',key)!=key:return False
-        if key.startswith('custom-')and not generic_backup.verify(path):return False
-        return m.get('verified')is True and m.get('files')==names and all((path/n).is_file()and not(path/n).is_symlink()for n in names)
-    except (OSError,ValueError):return False
+        metadata = plistlib.loads(marker.read_bytes())
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    if metadata.get('application') != key and not (
+        'application' not in metadata and path.parent == default_destination(key)
+    ):
+        return None
+    return metadata
+
+
+def complete(key, path, *, deep=True):
+    metadata = snapshot_metadata(key, path)
+    names = APPS[key][1]
+    if not metadata or metadata.get('verified') is not True or metadata.get('files') != names:
+        return False
+    if not all((path/name).is_file() and not (path/name).is_symlink() for name in names):
+        return False
+    return not deep or not key.startswith('custom-') or generic_backup.verify(path)
+
+
+def find_snapshot(key, name):
+    if not isinstance(name, str) or not SNAPSHOT_NAME.fullmatch(name):
+        raise ValueError('Неверная копия.')
+    matches = [base/name for base in archive_destinations(key) if complete(key, base/name, deep=False)]
+    if len(matches) != 1 or not complete(key, matches[0]):
+        raise ValueError('Проверенная копия недоступна или её имя неоднозначно.')
+    return matches[0]
 
 def expired(path,days):
     if not days:
@@ -325,9 +365,48 @@ def erase_migration_copy(key):
         Path(pending).unlink(missing_ok=True)
 
 
-def purge(label):
+def external_purge_destinations(key, policies, state, history):
+    destinations = set(history.get(key, ()))
+    current = policies.get(key, {}).get('destination')
+    last = state.get(key, {}).get('directory')
+    if current:
+        destinations.add(current)
+    if last:
+        destinations.add(str(Path(last).parent))
+    for entry in sorted(destinations):
+        path = Path(entry)
+        if path == default_destination(key):
+            continue
+        if not path.is_absolute() or path.resolve() != path:
+            raise ValueError(f'Недопустимый путь копий: {path}')
+        if not path.is_dir() or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+            raise ValueError(f'Подключите доступное хранилище копий перед удалением: {path}')
+        yield path
+
+
+def check_purge_tree(key, base):
+    if base.resolve() != base or (base.exists() and not base.is_dir()):
+        raise ValueError(f'Недопустимая папка службы: {base}')
+    for other in APPS:
+        if other == key:
+            continue
+        other_base = ROOT/APPS[other][0]
+        references = [data_directory(other)]
+        for config in (other_base/'Runtime.plist', other_base/'Service.plist'):
+            if config.is_symlink():
+                raise ValueError(f'Недопустимая ссылка: {config}')
+            settings = read_mapping(config)
+            references.extend(Path(settings[field]) for field in
+                              ('working_dir', 'program', 'origin_ca', 'requirements')
+                              if settings.get(field))
+        if any(path.resolve().is_relative_to(base) or base.is_relative_to(path.resolve())
+               for path in references):
+            raise ValueError(f'Служба {other} использует папку {base}.')
+
+
+def purge(label, *, preflight=False):
     """Erase data and copies as the service user, after launchd deregistration."""
-    if os.geteuid() == 0 or (JOBS/(label+'.plist')).exists():
+    if os.geteuid() == 0 or (not preflight and (JOBS/(label+'.plist')).exists()):
         raise ValueError('Сначала снимите регистрацию службы.')
     refresh_apps()
     key = APPLICATIONS.get(label, {}).get('id')
@@ -347,40 +426,23 @@ def purge(label):
         policies, state, history = map(read_mapping, (policy_path, state_path, history_path))
         if key in APPS:
             base = ROOT/APPS[key][0]
+            check_purge_tree(key, base)
             data = data_directory(key)
-            if data != base/'Data':
-                # An imported application may point at a project or a shared tree.
-                # Only delete an external directory dedicated to application data.
-                home = ROOT.parent
-                protected = [ROOT, home/'Desktop', home/'Documents', home/'Library',
-                             *(data_directory(other).resolve() for other in APPS if other != key)]
-                if (not data.is_absolute() or not data.is_relative_to(home) or
-                    data == home or any(data.is_relative_to(path) or path.is_relative_to(data)
-                                        for path in protected)):
-                    if not data.is_relative_to(base) or data == base:
-                        raise ValueError(f'Папка данных не выделена для этого приложения: {data}')
-                if not data.is_relative_to(base):
-                    remove_owned_tree(data)
-            destinations = set(history.get(key, ()))
-            current = policies.get(key, {}).get('destination')
-            last = state.get(key, {}).get('directory')
-            if current:
-                destinations.add(current)
-            if last:
-                destinations.add(str(Path(last).parent))
-            for entry in sorted(destinations):
-                destination = Path(entry)
-                if destination == default_destination(key):
-                    continue
-                if not destination.is_absolute() or destination.resolve() != destination:
-                    raise ValueError(f'Недопустимый путь копий: {destination}')
-                # Shared destinations may also contain snapshots of other apps.
-                # Legacy snapshots without a tag are only safe in the app tree.
+            destinations = tuple(external_purge_destinations(key, policies, state, history))
+            if preflight:
+                return
+            # An imported path carries no proof of ownership. Never erase it.
+            if not data.resolve().is_relative_to(base):
+                print(f'Подключённая папка сохраняется: {data}', file=sys.stderr)
+            for destination in destinations:
                 for snapshot in owned_snapshots(key, destination):
                     shutil.rmtree(snapshot)
                 cleanup_staging(key, destination)
         else:
             base = ROOT.parent/'Library/Application Support/ArtemLab/RepoVault'
+            check_purge_tree(key, base)
+            if preflight:
+                return
             for path in (Path('/Shared Items/Projects/RepoVault'), Path('/Shared Items/Backups/GitHub'),
                          ROOT.parent/'Library/Logs/ArtemLab/RepoVault'):
                 remove_owned_tree(path)
@@ -438,9 +500,9 @@ def main():
                 print('BACKUP_FAILED',key,file=sys.stderr)
         if failed:raise RuntimeError('one or more backups failed')
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == 'purge':
+    if len(sys.argv) == 3 and sys.argv[1] in ('purge', 'purge-preflight'):
         try:
-            purge(sys.argv[2])
+            purge(sys.argv[2], preflight=sys.argv[1] == 'purge-preflight')
         except (OSError, ValueError) as error:
             raise SystemExit(str(error))
     else:

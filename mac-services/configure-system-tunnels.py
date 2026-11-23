@@ -107,11 +107,19 @@ def activate(previous_install):
     rollback.mkdir(mode=0o700)
     shutil.copy2(CONFIG,rollback/'Installation.plist')
     support=home/'Library/Application Support/CloudPub Desk'
-    shutil.copy2(support/'Profiles.plist',rollback/'Profiles.plist')
+    installation_tools = runpy.run_path(str(Path(__file__).with_name('install-unified.py')))
+    with installation_tools['file_owner'](user):
+        profile_source = support/'Profiles.plist'
+        profiles = profile_source.read_bytes() if profile_source.is_file() else plistlib.dumps([])
+    atomic(rollback/'Profiles.plist', profiles, 0o600)
     old_agents=[]
     for label in (*LABELS,'home.artemlab.cloudpubdesk'):
         path=home/'Library/LaunchAgents'/(label+'.plist')
-        if path.exists():shutil.copy2(path,rollback/(label+'.agent.plist'));old_agents.append(label)
+        with installation_tools['file_owner'](user):
+            content = path.read_bytes() if path.is_file() else None
+        if content is not None:
+            atomic(rollback/(label+'.agent.plist'), content, 0o600)
+            old_agents.append(label)
     (rollback/'State.plist').write_bytes(plistlib.dumps({'user':user.pw_name,'agents':old_agents,'previous_install':str(previous_install)}))
     for label in LABELS:
         path=Path('/Library/LaunchDaemons')/(label+'.plist')
@@ -147,7 +155,9 @@ def activate(previous_install):
             atomic(path,plistlib.dumps(job));run('/bin/launchctl','load','-w',str(path))
         wait_for_services(user, started)
     except BaseException:
-        restore(rollback);raise
+        restore(rollback)
+        atomic(previous_install/'Activation-restored', b'restored\n', 0o600)
+        raise
     print('SYSTEM_TUNNELS_ACTIVE; ROLLBACK',rollback)
 
 def restore(folder):

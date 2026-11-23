@@ -382,7 +382,7 @@ NSDictionary *DeskSendControl(NSDictionary *request) {
                                    @"обновится через несколько секунд.",
                                    @"message", identity, @"nonce", nil];
 }
-static NSData *ProfileSecurityBytes(NSDictionary *profile) {
+static NSData *ProfileSecurityBytes(NSDictionary *profile, BOOL versionTwo) {
   NSMutableData *data = [NSMutableData data];
   NSArray *keys = [NSArray
       arrayWithObjects:@"id", @"credentialID", @"port", @"public",
@@ -426,20 +426,47 @@ static NSData *ProfileSecurityBytes(NSDictionary *profile) {
     [data appendBytes:&length length:4];
     [data appendData:b];
   }
+  if (versionTwo) {
+    [data appendBytes:"ArtemLab Profile v2" length:19];
+    for (NSString *key in [NSArray arrayWithObjects:@"continuous", @"minutes", @"hasToken", nil]) {
+      id value = [profile objectForKey:key];
+      if (value && ![value isKindOfClass:[NSNumber class]])
+        return nil;
+      if ([key isEqual:@"minutes"]) {
+        if (value && ([value intValue] < 5 || [value intValue] > 60 ||
+                      [value doubleValue] != [value intValue]))
+          return nil;
+      } else if (value && [value doubleValue] != 0 && [value doubleValue] != 1) {
+        return nil;
+      }
+      uint32_t encoded = htonl(value ? [value unsignedIntValue] : UINT32_MAX);
+      [data appendBytes:&encoded length:sizeof(encoded)];
+    }
+  }
   return data;
 }
-NSData *DeskSignProfile(NSDictionary *profile) {
+static NSData *ProfileSignature(NSDictionary *profile, BOOL versionTwo) {
   NSData *key = DeskControlKey();
   if (!key)
     return nil;
-  NSData *raw = ProfileSecurityBytes(profile);
+  NSData *raw = nil;
+  @try {
+    raw = ProfileSecurityBytes(profile, versionTwo);
+  } @catch (NSException *error) {
+    return nil;
+  }
+  if (!raw)
+    return nil;
   unsigned char mac[CC_SHA256_DIGEST_LENGTH];
   CCHmac(kCCHmacAlgSHA256, [key bytes], [key length], [raw bytes], [raw length],
          mac);
   return [NSData dataWithBytes:mac length:sizeof(mac)];
 }
-BOOL DeskProfileTrusted(NSDictionary *profile) {
-  NSData *expected = DeskSignProfile(profile),
+NSData *DeskSignProfile(NSDictionary *profile) {
+  return ProfileSignature(profile, YES);
+}
+static BOOL ProfileMatches(NSDictionary *profile, BOOL versionTwo) {
+  NSData *expected = ProfileSignature(profile, versionTwo),
          *actual = [profile objectForKey:@"securitySignature"];
   if (!expected || ![actual isKindOfClass:[NSData class]] ||
       [actual length] != [expected length])
@@ -449,6 +476,11 @@ BOOL DeskProfileTrusted(NSDictionary *profile) {
   for (NSUInteger i = 0; i < [expected length]; i++)
     difference |= a[i] ^ b[i];
   return difference == 0;
+}
+BOOL DeskProfileTrusted(NSDictionary *profile) {
+  id version = [profile objectForKey:@"signatureVersion"];
+  return version ? ([version isEqual:[NSNumber numberWithInt:2]] &&
+                    ProfileMatches(profile, YES)) : ProfileMatches(profile, NO);
 }
 
 NSDictionary *DeskSendControlWait(NSDictionary *request) {

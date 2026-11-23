@@ -4,10 +4,21 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'native'))
 import legacy_client as c
 import migrated_apps as m
-CFG={'token':'SYNTHETIC_TEST_TOKEN_NOT_REAL_123456','agent_id':'12345678-1234-4234-8234-123456789abc','server':c.SERVER,'exposure':'public'}
+def migration_fixture():
+ routes = {}
+ for i, port in enumerate((8787, 8788), 1):
+  guid = '12345678-1234-4234-8234-123456789ab' + str(i)
+  address = 'test-origin-' + str(i) + '.invalid'
+  client = c.field(1, 1) + c.field(2, address) + c.field(3, 8443)
+  routes[guid] = {'local_port': port, 'host': 'route' + str(i) + '.example.invalid',
+                  'old_address': address, 'client_hex': client.hex()}
+ return {'agent_id': 'test-agent', 'hwid': 'test-device', 'routes': routes}
+
+IDENTITY = migration_fixture()
+CFG={'token':'SYNTHETIC_TEST_TOKEN_NOT_REAL_123456','agent_id':'12345678-1234-4234-8234-123456789abc','server':c.SERVER,'exposure':'public','_migration_identity':IDENTITY}
 class MigrationPolicy(unittest.TestCase):
  def route(self):
-  guid,route=next(iter(m.IDENTITY['routes'].items()))
+  guid,route=next(iter(IDENTITY['routes'].items()))
   child=m.PinnedRoute(CFG,guid,route)
   ep={2:guid.encode(),3:1,4:route['host'].encode(),5:443,6:bytes.fromhex(route['client_hex'])}
   return child,ep
@@ -18,7 +29,7 @@ class MigrationPolicy(unittest.TestCase):
   for key,value in [(2,b'other-guid'),(4,b'evil.cloudpub.ru'),(5,80),(3,0),(6,c.field(2,'192.168.0.1')+c.field(3,80))]:
    changed=dict(ep);changed[key]=value;self.assertFalse(child.endpoint_matches(changed))
  def test_manifest_cannot_publish_arbitrary_local_ports(self):
-  guid,route=next(iter(m.IDENTITY['routes'].items()));route=dict(route,local_port=22)
+  guid,route=next(iter(IDENTITY['routes'].items()));route=dict(route,local_port=22)
   with self.assertRaises(c.SecurityError):m.PinnedRoute(CFG,guid,route)
  def test_group_requires_fixed_authenticated_preset(self):
   for port,public in ((22,True),(8788,True),(8787,False)):

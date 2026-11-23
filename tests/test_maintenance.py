@@ -19,7 +19,7 @@ class Maintenance(unittest.TestCase):
                      ('_TRAFFIC_BASELINES',{}),('_TRAFFIC_SEGMENTS',{}),('_LAST_RESOURCE_PRUNE',0)):
    p=patch.object(m,name,value);p.start();self.addCleanup(p.stop)
   p=patch.object(m.tunnel_readout,'RECENT',deque(maxlen=120));p.start();self.addCleanup(p.stop)
-  self.meta={'kind':'journal','base':self.root/'Voice Journal','label':'home.artemlab.voice-journal','job':{},'logs':[]}
+  self.meta={'kind':'journal','base':self.root/'Voice Journal','label':'home.artemlab.voice-journal','source':self.root/'Voice Journal/Source','job':{},'logs':[]}
   for folder,files in backup.APPS.values():
    (self.root/folder/'Data').mkdir(parents=True);(self.root/folder/'Config').mkdir()
    for name in files:
@@ -41,11 +41,11 @@ class Maintenance(unittest.TestCase):
   backup.prune('journal',current);self.assertTrue(old.exists());self.assertTrue(current.exists())
  def test_working_data_cannot_become_backup_destination(self):
   with self.assertRaises(ValueError):self.policy(destination=str(self.meta['base']/'Data'))
- def test_period_filters_timestamps_and_excludes_unknown_dates(self):
+ def test_period_filters_timestamps_and_labels_unknown_dates(self):
   log=self.root/'service.log';log.write_text('old line without date\n2001-01-01 00:00:00 old event\n'+m.datetime.now(m.data.TZ).strftime('%Y-%m-%d %H:%M:%S')+' current event\n')
   meta=dict(self.meta,logs=[{'path':str(log),'name':'test'}])
   with patch.object(m.data,'publications',return_value={'rows':[]}):r=m.logs(meta,{'hours':1})
-  self.assertIn('current event',r['text']);self.assertNotIn('old event',r['text']);self.assertNotIn('without date',r['text']);self.assertIn('без даты: 1',r['message'])
+  self.assertIn('current event',r['text']);self.assertNotIn('old event',r['text']);self.assertIn('[без даты] old line without date',r['text']);self.assertIn('без даты: 1',r['message'])
  def test_overview_reads_operational_metrics_without_application_database(self):
   ident='12345678-1234-4234-8234-123456789abc';support=m.data.SUPPORT;now=time.time()
   (support/'Profiles.plist').write_bytes(plistlib.dumps([{'id':ident,'adapter':'personal-apps','port':8787}]))
