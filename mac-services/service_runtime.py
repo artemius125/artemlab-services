@@ -14,7 +14,7 @@ import time
 ENV_KEY = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,127}\Z')
 SENSITIVE_SETTING = re.compile(r'(?:^|[-_])(?:password|passwd|token|secret|credential|api[-_]?key|private[-_]?key)(?:[-_]|$)', re.I)
 LABEL = re.compile(r'home\.artemlab\.[a-z0-9.-]{1,80}\Z')
-RESERVED = {'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'ARTEMLAB_SERVICE_DATA', 'ARTEMLAB_SERVICE_PORT', 'ARTEMLAB_LOG_DIRECTORY'}
+RESERVED = {'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'ARTEMLAB_SERVICE_DATA', 'ARTEMLAB_SERVICE_PORT', 'ARTEMLAB_LOG_DIRECTORY', 'ARTEMLAB_RUNTIME_OWNER_UID', 'ARTEMLAB_RUNTIME_STATE_DIRECTORY', 'ARTEMLAB_MANAGED_OWNER'}
 
 def private_plist(path, *, owner=None):
     owner = os.getuid() if owner is None else owner
@@ -138,7 +138,8 @@ def prepare(data):
 
 def write_state(path, message):
     import tempfile
-    target=Path(path).with_name('Runtime-state.plist')
+    diagnostic = os.environ.get('ARTEMLAB_RUNTIME_STATE_DIRECTORY')
+    target = (Path(diagnostic) if diagnostic else Path(path).parent)/'Runtime-state.plist'
     fd,pending=tempfile.mkstemp(prefix='.runtime-state-',dir=target.parent)
     try:
         with os.fdopen(fd,'wb') as stream:
@@ -151,7 +152,8 @@ def main():
     if os.geteuid() == 0:
         raise ValueError('Программа службы запускается только от обычного пользователя.')
     action, path = sys.argv[1:3]
-    data = private_plist(path)
+    owner = os.environ.get('ARTEMLAB_RUNTIME_OWNER_UID')
+    data = private_plist(path, owner=int(owner) if owner else None)
     if action == 'prepare':
         print(prepare(data))
         return

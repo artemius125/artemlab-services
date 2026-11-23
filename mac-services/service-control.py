@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import service_runtime
+from service_accounts import owned_job, runtime_account
 BASE=Path('/Library/LaunchDaemons')
 BOOT_POLICY=Path('/var/db/artemlab-services/boot-policy.plist')
 USER=None
@@ -172,7 +173,7 @@ def create_service(identity,update=False):
     was_running=False
     if update:
         jobs=read_jobs()
-        if label not in jobs or jobs[label][1].get('UserName')!=USER:raise ValueError('not a managed user service')
+        if label not in jobs or not owned_job(label, jobs[label][1], USER):raise ValueError('not a managed user service')
         was_running=bool(re.search(r'"PID"\s*=',launch('list',label).stdout))
     logs=Path('/var/log/artemlab-services')/identity
     for directory in[logs.parent,logs]:
@@ -180,15 +181,18 @@ def create_service(identity,update=False):
         st=directory.lstat()
         if not stat.S_ISDIR(st.st_mode)or st.st_uid!=0 or st.st_mode&0o022:raise ValueError('unsafe log directory')
         os.chmod(directory,0o755)
+    role = runtime_account(label, USER)
+    if role is None:
+        streams = logs/'Streams'
+        try:
+            streams.mkdir(mode=0o700)
+            os.chown(streams, user.pw_uid, user.pw_gid)
+        except FileExistsError:
+            pass
+        info = streams.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != user.pw_uid or info.st_mode & 0o077:
+            raise ValueError('unsafe service log directory')
     streams = logs/'Streams'
-    try:
-        streams.mkdir(mode=0o700)
-        os.chown(streams, user.pw_uid, user.pw_gid)
-    except FileExistsError:
-        pass
-    info = streams.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != user.pw_uid or info.st_mode & 0o077:
-        raise ValueError('unsafe service log directory')
     env={'HOME':str(HOME),'PATH':'/opt/local/bin:/usr/bin:/bin','PYTHONDONTWRITEBYTECODE':'1','ARTEMLAB_SERVICE_DATA':str(request_data.get('data_directory')or base/'Data'),'ARTEMLAB_SERVICE_PORT':str(port),'ARTEMLAB_ORIGIN_PROTOCOL':request_data.get('origin_protocol','http'),'ARTEMLAB_ORIGIN_CA':request_data.get('origin_ca',''),'ARTEMLAB_LOG_DIRECTORY':str(streams)}
     job={'Label':label,'Comment':name,'UserName':USER,'GroupName':'staff','ProgramArguments':command,'WorkingDirectory':cwd,'RunAtLoad':auto,'KeepAlive':auto and request_data.get('keepalive',True),'ThrottleInterval':10,'Umask':63,'EnvironmentVariables':env,'StandardOutPath':'/dev/null','StandardErrorPath':'/dev/null'}
     runtime=base/'Runtime.plist'
@@ -198,6 +202,22 @@ def create_service(identity,update=False):
     with file_owner_for_read(user):
         previous = service_runtime.private_plist(runtime, owner=user.pw_uid) if update else {}
     next_settings = dict(request_data, command=command)
+    if role:
+        if not update or any(previous.get(field) != next_settings.get(field) for field in (
+            'working_dir', 'program', 'data_directory', 'interpreter',
+            'origin_ca', 'environment', 'requirements', 'dependencies',
+        )):
+            raise ValueError('Пути и права изолированной службы меняются через системное развёртывание.')
+        prior_job = registered[label][1]
+        job['UserName'] = role.pw_name
+        job['GroupName'] = prior_job['GroupName']
+        job['WorkingDirectory'] = prior_job['WorkingDirectory']
+        job['EnvironmentVariables'] = dict(prior_job.get('EnvironmentVariables', {}),
+                                           **{'ARTEMLAB_SERVICE_PORT':str(port),
+                                              'ARTEMLAB_ORIGIN_PROTOCOL':env['ARTEMLAB_ORIGIN_PROTOCOL']})
+        job['StandardOutPath'] = prior_job['StandardOutPath']
+        job['StandardErrorPath'] = prior_job['StandardErrorPath']
+        job['ProgramArguments'] = prior_job['ProgramArguments']
     metadata_keys = {'name', 'autostart', 'keepalive'}
     start_required = not update or was_running
     if update and all(previous.get(key) == next_settings.get(key)
@@ -258,7 +278,7 @@ def remove_service(label, *, preflight=False):
                         if label in dependencies)
     if dependents:
         raise ValueError('Удаление заблокировано зависимыми службами: ' + ', '.join(dependents))
-    if label in jobs and jobs[label][1].get('UserName') != USER:
+    if label in jobs and not owned_job(label, jobs[label][1], USER):
         raise ValueError('Служба принадлежит другому пользователю.')
     if label not in jobs and (path.exists() or path.is_symlink() or launch('list', label).returncode == 0):
         raise ValueError('Не удалось проверить регистрацию службы.')
@@ -270,7 +290,7 @@ def remove_service(label, *, preflight=False):
     if preflight:
         return
     if label in jobs:
-        if jobs[label][1].get('UserName') != USER:
+        if not owned_job(label, jobs[label][1], USER):
             raise ValueError('Служба принадлежит другому пользователю.')
         if launch('list', label).returncode == 0:
             if launch('unload', str(path)).returncode and launch('list', label).returncode == 0:
@@ -340,7 +360,7 @@ def enable_builtin_logs(label):
     if label not in directories:
         raise ValueError('Ротация для этой службы настраивается отдельно.')
     path, job = read_jobs()[label]
-    if job.get('UserName') != USER:
+    if not owned_job(label, job, USER):
         raise ValueError('Неожиданный владелец задания.')
     if job.get('EnvironmentVariables', {}).get('ARTEMLAB_LOG_DIRECTORY'):
         print('SERVICE_LOGS_ALREADY_BOUNDED')
@@ -407,7 +427,7 @@ def main():
         if (app not in('journal','tasks')and not custom)or not re.fullmatch(r'\d{8}T\d{6}-\d{6}Z',copy):raise SystemExit(64)
         label='home.artemlab.user.'+custom[1]if custom else'home.artemlab.'+('voice-journal'if app=='journal'else'task-tracker')
         path,job=read_jobs()[label]
-        if job.get('UserName')!=USER:raise SystemExit(64)
+        if not owned_job(label, job, USER):raise SystemExit(64)
         previous_status=launch('list',label);loaded=previous_status.returncode==0;was_running=bool(re.search(r'"PID"\s*=\s*[1-9]',previous_status.stdout))
         if loaded and launch('unload',str(path)).returncode:raise SystemExit(1)
         try:

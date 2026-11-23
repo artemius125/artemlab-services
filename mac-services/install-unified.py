@@ -206,6 +206,7 @@ def install(args, journal):
             replace(old_identity,new_identity,0o600,True)
         replace(source/'service_runtime.py',Path('/usr/local/libexec/service_runtime.py'),0o644)
         replace(source/'service_logs.py',Path('/usr/local/libexec/service_logs.py'),0o644)
+        replace(source/'service_accounts.py',Path('/usr/local/libexec/service_accounts.py'),0o644)
         replace(source/'service-control.py',Path('/usr/local/libexec/artemlab-services.py'),0o755)
         replace(args.build.resolve()/'artemlab-service-status',Path('/usr/local/libexec/artemlab-service-status'),0o755)
         if args.update_cooling:

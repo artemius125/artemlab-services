@@ -278,7 +278,10 @@ static NSDictionary *ProfileWriteFailed(void) {
                                           @"home[.]artemlab[.][a-z0-9.-]{1,80}"]
             evaluateWithObject:service];
     NSDictionary *job = serviceValid ? ServiceJob(service) : nil;
-    if (!job || ![[job objectForKey:@"UserName"] isEqual:NSUserName()] ||
+    NSDictionary *environment = [job objectForKey:@"EnvironmentVariables"];
+    BOOL owned = [[job objectForKey:@"UserName"] isEqual:NSUserName()] ||
+                 [[environment objectForKey:@"ARTEMLAB_MANAGED_OWNER"] isEqual:NSUserName()];
+    if (!job || !owned ||
         [[[job objectForKey:@"EnvironmentVariables"]
             objectForKey:@"ARTEMLAB_SERVICE_PORT"] intValue] != [port intValue])
       return [NSDictionary

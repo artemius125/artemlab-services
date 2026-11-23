@@ -250,3 +250,21 @@ class BoundedServiceLogs(unittest.TestCase):
         self.assertEqual(updated['EnvironmentVariables']['ARTEMLAB_PREVIOUS_STDERR'], '/home/test/old-stderr.log')
         self.assertEqual(updated['StandardErrorPath'], '/dev/null')
         self.assertEqual(service_logs.wrapped_job(updated, Path('/elsewhere'), Path('/elsewhere')), updated)
+
+
+class ManagedServiceAccounts(unittest.TestCase):
+    def test_only_registered_account_can_own_managed_job(self):
+        import service_accounts as accounts
+        from types import SimpleNamespace
+        label = 'home.artemlab.voice-journal'
+        row = {'account':'_aljournal', 'operator':'synthetic', 'uid':403, 'gid':403}
+        role = SimpleNamespace(pw_name='_aljournal', pw_uid=403, pw_gid=403)
+        with patch.object(accounts, 'registrations', return_value={label:row}), \
+             patch.object(accounts.pwd, 'getpwnam', return_value=role):
+            self.assertTrue(accounts.owned_job(label, {'UserName':'_aljournal'}, 'synthetic'))
+            self.assertFalse(accounts.owned_job(label, {'UserName':'synthetic'}, 'synthetic'))
+            with self.assertRaises(ValueError):
+                accounts.owned_job(label, {'UserName':'_aljournal'}, 'another-user')
+        with patch.object(accounts, 'registrations', return_value={}):
+            self.assertTrue(accounts.owned_job(label, {'UserName':'synthetic'}, 'synthetic'))
+            self.assertFalse(accounts.owned_job(label, {'UserName':'_aljournal'}, 'synthetic'))

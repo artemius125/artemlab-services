@@ -154,11 +154,11 @@ SHA-256 всего образа со страницей приватного р�
 
 Допуск проверяющего скрипта выполняется из доверенной копии Git-ревизии
 релиза. Открытый ключ получите отдельно по тому же доверенному каналу.
-Для сборки 5.5.0-rc.6 используйте `mac-services/keys/5.5.0-rc6.pem`.
+Для сборки 5.5.0-rc.7 используйте `mac-services/keys/5.5.0-rc7.pem`.
 
 ```sh
 sudo /usr/bin/install -d -o root -g wheel -m 0755 /usr/local/etc/artemlab
-sudo /usr/bin/install -o root -g wheel -m 0644 mac-services/keys/5.5.0-rc6.pem /usr/local/etc/artemlab/Release-public.pem
+sudo /usr/bin/install -o root -g wheel -m 0644 mac-services/keys/5.5.0-rc7.pem /usr/local/etc/artemlab/Release-public.pem
 sudo /usr/bin/install -o root -g wheel -m 0755 mac-services/install-verified.py /usr/local/libexec/artemlab-install-verified
 ```
 
