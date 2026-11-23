@@ -17,7 +17,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from install_state import atomic_write, root_directory, sync_directory
-from service_accounts import REGISTRY, registrations, runtime_account
+from service_accounts import REGISTRY, account_numbers, create_account, registrations, runtime_account
 
 JOBS = Path('/Library/LaunchDaemons')
 CONFIG = REGISTRY.with_name('Installation.plist')
@@ -34,42 +34,6 @@ TREE_WRITE = DIR_WRITE + ',file_inherit,directory_inherit'
 
 def call(*args, check=True, timeout=25):
     return subprocess.run(args, capture_output=True, text=True, check=check, timeout=timeout)
-
-
-def account_numbers():
-    numbers = set()
-    for path, attr in (('/Users', 'UniqueID'), ('/Groups', 'PrimaryGroupID')):
-        data = call(DSCL, '.', '-list', path, attr).stdout
-        numbers.update(int(row.split()[-1]) for row in data.splitlines() if row.split() and row.split()[-1].isdigit())
-    for uid in range(600, 60000):
-        if uid not in numbers and not id_in_search_path(pwd.getpwuid, uid) and not id_in_search_path(grp.getgrgid, uid):
-            yield uid
-
-
-def id_in_search_path(lookup, number):
-    try:
-        lookup(number)
-    except KeyError:
-        return False
-    return True
-
-
-def create_account(name, records):
-    uid = next(account_numbers())
-    for path, key in (('/Groups/', 'PrimaryGroupID'), ('/Users/', 'UniqueID')):
-        path += name
-        if call(DSCL, '.', '-read', path, check=False).returncode == 0:
-            raise ValueError('Учётная запись уже существует вне реестра ArtemLab.')
-        call(DSCL, '.', '-create', path, key, str(uid))
-        records.append(path)
-    for key, value in (('PrimaryGroupID', str(uid)), ('UserShell', '/usr/bin/false'),
-                       ('NFSHomeDirectory', '/var/empty'), ('Password', '*'),
-                       ('IsHidden', '1'), ('RealName', 'ArtemLab service account')):
-        call(DSCL, '.', '-create', '/Users/'+name, key, value)
-    entry = pwd.getpwnam(name)
-    if (entry.pw_uid, entry.pw_gid) != (uid, uid):
-        raise ValueError('Служебная учётная запись не готова.')
-    return entry
 
 
 def grant(journal, name, rights, paths):

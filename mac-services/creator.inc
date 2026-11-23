@@ -37,7 +37,7 @@
     editingID =
         [[label substringFromIndex:[@"home.artemlab.user." length]] copy];
   editor = [[NSWindow alloc]
-      initWithContentRect:NSMakeRect(0, 0, 735, 600)
+      initWithContentRect:NSMakeRect(0, 0, 735, 642)
                 styleMask:NSTitledWindowMask | NSClosableWindowMask
                   backing:NSBackingStoreBuffered
                     defer:NO];
@@ -46,30 +46,40 @@
   [editor setTitle:label ? @"Настройки службы" : @"Новая служба"];
   NSView *v = [editor contentView];
   NSTextField *title = Text(label ? @"Настройки службы" : @"Добавить службу",
-                            NSMakeRect(28, 550, 670, 30), 21);
+                            NSMakeRect(28, 592, 670, 30), 21);
   [v addSubview:title];
   NSButton *import = [self button:@"Импортировать папку…"
-                            frame:NSMakeRect(484, 548, 220, 32)
+                            frame:NSMakeRect(484, 590, 220, 32)
                               tag:26
                              view:v];
   [import setAction:@selector(importProject:)];
-  editName = [self editorField:@"Название"y:510 view:v width:510];
-  editProgram = [self editorField:@"Программа / скрипт"y:472 view:v width:398];
+  editName = [self editorField:@"Название"y:552 view:v width:510];
+  editProgram = [self editorField:@"Программа / скрипт"y:514 view:v width:398];
   NSButton *browse = [self button:@"Выбрать…"
-                            frame:NSMakeRect(592, 470, 112, 30)
+                            frame:NSMakeRect(592, 512, 112, 30)
                               tag:20
                              view:v];
   [browse setAction:@selector(chooseProgram:)];
-  editPort = [self editorField:@"Локальный порт" y:434 view:v width:94];
+  editPort = [self editorField:@"Локальный порт" y:476 view:v width:94];
   [[editPort cell] setPlaceholderString:@"Нет"];
   [v addSubview:Text(@"Для службы без порта оставьте поле пустым.",
-                     NSMakeRect(294, 436, 410, 22), 11)];
-  editDirectory = [self editorField:@"Рабочая папка"y:396 view:v width:398];
+                     NSMakeRect(294, 478, 410, 22), 11)];
+  editDirectory = [self editorField:@"Рабочая папка"y:438 view:v width:398];
   NSButton *directory = [self button:@"Выбрать…"
-                               frame:NSMakeRect(592, 394, 112, 30)
+                               frame:NSMakeRect(592, 436, 112, 30)
                                  tag:21
                                 view:v];
   [directory setAction:@selector(chooseDirectory:)];
+  [v addSubview:Text(@"Запуск от имени", NSMakeRect(28, 400, 155, 22), 12)];
+  editExecutionAccount =
+      [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(185, 394, 518, 29)
+                                  pullsDown:NO] autorelease];
+  [editExecutionAccount
+      addItemsWithTitles:[NSArray arrayWithObjects:@"Отдельная учётная запись для этой службы",
+                           [NSString stringWithFormat:@"Моя учётная запись (%@)", NSUserName()],
+                           nil]];
+  [editExecutionAccount setToolTip:@"Для отдельной записи ArtemLab выдаёт чтение папки проекта и запись только в выбранную папку данных."];
+  [v addSubview:editExecutionAccount];
   advancedButton = [self button:@"▸ Дополнительно"
                           frame:NSMakeRect(24, 357, 200, 30)
                             tag:25
@@ -265,6 +275,11 @@
         dictionaryWithContentsOfFile:
             [[@"/Library/LaunchDaemons" stringByAppendingPathComponent:label]
                 stringByAppendingPathExtension:@"plist"]];
+    NSString *account = [job objectForKey:@"UserName"] ?: NSUserName();
+    [editExecutionAccount removeAllItems];
+    [editExecutionAccount addItemWithTitle:account];
+    [editExecutionAccount setEnabled:NO];
+    [editExecutionAccount setToolTip:@"Учётная запись выбирается при создании службы."];
     [editName setStringValue:ALServiceName(label, [job objectForKey:@"Comment"]
                                                       ?: label)];
     [editName setEditable:NO];
@@ -312,7 +327,7 @@
       [editPort setStringValue:port];
   }
 
-  [editor setContentSize:NSMakeSize(735, 370)];
+  [editor setContentSize:NSMakeSize(735, 412)];
   [editor center];
   [NSApp beginSheet:editor
       modalForWindow:window
@@ -499,6 +514,9 @@
       setObject:[[editDataDirectory stringValue] stringByExpandingTildeInPath]
          forKey:@"data_directory"];
   [payload setObject:[editEnvironment string] forKey:@"environment"];
+  if (!editingID)
+    [payload setObject:[editExecutionAccount indexOfSelectedItem] == 0 ? @"dedicated" : @"operator"
+                forKey:@"execution_account"];
   NSMutableArray *dependencies = [NSMutableArray array],
                  *connections = [NSMutableArray array];
   for (NSString *line in
@@ -560,8 +578,8 @@
 
     if ([[error objectForKey:NSAppleScriptErrorNumber] intValue] != -128)
       [self notice:@"Служба не сохранена"
-              text:@"Проверьте авторизацию администратора, выбранные файлы и "
-                   @"журнал системы. Данные не удалялись."];
+              text:[error objectForKey:NSAppleScriptErrorMessage] ?:
+                   @"Проверьте авторизацию администратора и выбранные файлы."];
     return;
   }
   for (NSArray *link in

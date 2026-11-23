@@ -302,7 +302,8 @@ def overview_paths(meta, port):
     result = {'local_url': local_url, 'finder_paths': paths}
     if kind == 'custom':
         try:
-            runtime = data.read_plist(meta['base']/'Runtime-state.plist', maximum=4096)
+            state_dir = options.get('ARTEMLAB_RUNTIME_STATE_DIRECTORY')
+            runtime = data.read_plist((Path(state_dir) if state_dir else meta['base'])/'Runtime-state.plist', maximum=4096)
             if isinstance(runtime, dict) and isinstance(runtime.get('message'), str):
                 result['runtime_state'] = data.redact(runtime['message'])[:400]
         except (OSError, ValueError, plistlib.InvalidFileException):

@@ -136,14 +136,14 @@ def prepare(data):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return str(python)
 
-def write_state(path, message):
+def write_state(path, message, *, ready=False):
     import tempfile
     diagnostic = os.environ.get('ARTEMLAB_RUNTIME_STATE_DIRECTORY')
     target = (Path(diagnostic) if diagnostic else Path(path).parent)/'Runtime-state.plist'
     fd,pending=tempfile.mkstemp(prefix='.runtime-state-',dir=target.parent)
     try:
         with os.fdopen(fd,'wb') as stream:
-            plistlib.dump(dict(message=message,updated=time.time()),stream)
+            plistlib.dump(dict(message=message,updated=time.time(),ready=ready),stream)
         os.replace(pending,target)
     finally:
         if os.path.exists(pending):os.unlink(pending)
@@ -175,7 +175,6 @@ def main():
             if time.monotonic() >= deadline:
                 raise
             time.sleep(2)
-    write_state(path,'Подготовка завершена; передаём управление программе службы.')
     os.chdir(data['working_dir'])
     log_directory = os.environ.get('ARTEMLAB_LOG_DIRECTORY')
     if log_directory:
@@ -184,6 +183,7 @@ def main():
         redirect(log_directory)
     env = dict(os.environ)
     env.update(extra)
+    write_state(path,'Подготовка завершена; передаём управление программе службы.', ready=True)
     os.execve(command[0], command, env)
 
 if __name__ == '__main__':
