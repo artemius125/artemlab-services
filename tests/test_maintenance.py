@@ -19,7 +19,7 @@ class Maintenance(unittest.TestCase):
                      ('_TRAFFIC_BASELINES',{}),('_TRAFFIC_SEGMENTS',{}),('_LAST_RESOURCE_PRUNE',0)):
    p=patch.object(m,name,value);p.start();self.addCleanup(p.stop)
   p=patch.object(m.tunnel_readout,'RECENT',deque(maxlen=120));p.start();self.addCleanup(p.stop)
-  self.meta={'kind':'journal','base':self.root/'Voice Journal','label':'home.artemlab.voice-journal','job':{},'logs':[]}
+  self.meta={'kind':'journal','base':self.root/'Voice Journal','label':'home.artemlab.voice-journal','source':self.root/'Voice Journal/Source','job':{},'logs':[]}
   for folder,files in backup.APPS.values():
    (self.root/folder/'Data').mkdir(parents=True);(self.root/folder/'Config').mkdir()
    for name in files:
@@ -41,11 +41,11 @@ class Maintenance(unittest.TestCase):
   backup.prune('journal',current);self.assertTrue(old.exists());self.assertTrue(current.exists())
  def test_working_data_cannot_become_backup_destination(self):
   with self.assertRaises(ValueError):self.policy(destination=str(self.meta['base']/'Data'))
- def test_period_filters_timestamps_and_excludes_unknown_dates(self):
+ def test_period_filters_timestamps_and_labels_unknown_dates(self):
   log=self.root/'service.log';log.write_text('old line without date\n2001-01-01 00:00:00 old event\n'+m.datetime.now(m.data.TZ).strftime('%Y-%m-%d %H:%M:%S')+' current event\n')
   meta=dict(self.meta,logs=[{'path':str(log),'name':'test'}])
   with patch.object(m.data,'publications',return_value={'rows':[]}):r=m.logs(meta,{'hours':1})
-  self.assertIn('current event',r['text']);self.assertNotIn('old event',r['text']);self.assertNotIn('without date',r['text']);self.assertIn('без даты: 1',r['message'])
+  self.assertIn('current event',r['text']);self.assertNotIn('old event',r['text']);self.assertIn('[без даты] old line without date',r['text']);self.assertIn('без даты: 1',r['message'])
  def test_overview_reads_operational_metrics_without_application_database(self):
   ident='12345678-1234-4234-8234-123456789abc';support=m.data.SUPPORT;now=time.time()
   (support/'Profiles.plist').write_bytes(plistlib.dumps([{'id':ident,'adapter':'personal-apps','port':8787}]))
@@ -123,7 +123,7 @@ class Maintenance(unittest.TestCase):
   result=type('R',(),{'returncode':0,'stdout':plistlib.dumps({'ok':True})})()
   def launch(*args):
    calls.append(args);return type('R',(),{'returncode':0,'stdout':'"LastExitStatus" = 0;'})()
-  with patch.object(control,'configure_installation'),patch.object(control,'USER','testuser'),patch.object(control,'HOME',self.root),patch.object(os,'geteuid',return_value=0),patch.object(control,'read_jobs',return_value={label:(path,job)}),patch.object(control,'launch',side_effect=launch),patch.object(control.subprocess,'run',return_value=result),patch.object(sys,'argv',['control','restore','journal','20261117T100000-000001Z']),contextlib.redirect_stdout(io.StringIO()):control.main()
+  with patch('service_accounts.registrations',return_value={}),patch.object(control,'configure_installation'),patch.object(control,'USER','testuser'),patch.object(control,'HOME',self.root),patch.object(os,'geteuid',return_value=0),patch.object(control,'read_jobs',return_value={label:(path,job)}),patch.object(control,'launch',side_effect=launch),patch.object(control.subprocess,'run',return_value=result),patch.object(sys,'argv',['control','restore','journal','20261117T100000-000001Z']),contextlib.redirect_stdout(io.StringIO()):control.main()
   self.assertEqual(calls,[('list',label),('unload',str(path))])
 
  def test_sampler_publishes_complete_snapshot_and_failed_refresh_preserves_it(self):

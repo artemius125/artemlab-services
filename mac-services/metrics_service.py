@@ -59,7 +59,8 @@ def _dispatch(request,maintenance):
         result['tunnel_resources']=snapshot.get('tunnel_resources',{})
         return result
     actions={'overview':maintenance.overview,'logs':maintenance.logs,'backups':maintenance.backup_result}
-    if action not in actions:raise ValueError('Read-only operation required')
+    if action not in actions or (action == 'backups' and {'save_policy', 'policy'} & params.keys()):
+        raise ValueError('Read-only operation required')
     label=request.get('label')
     if not isinstance(label,str):raise ValueError('Invalid service')
     result=actions[action](maintenance.data.metadata(label),params)

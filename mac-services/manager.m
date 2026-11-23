@@ -52,6 +52,9 @@ static NSString *ALServiceCommand(NSString *action, NSString *label, BOOL graphi
 static NSString *ALDeleteApplication(NSString *label, BOOL graphical) {
   if (!ALApplicationLabel(label))
     return @"Выбранную службу нельзя удалить.";
+  NSString *preflight = ALServiceCommand(@"remove-preflight", label, graphical);
+  if (preflight)
+    return preflight;
   NSArray *publications = ALRegisteredPublications();
   if (!publications)
     return @"Не удалось прочитать список туннелей.";
@@ -134,15 +137,13 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
 @end
 @interface Manager
     : NSObject <WorkspaceOwner, NSApplicationDelegate, NSWindowDelegate,
-                NSTableViewDataSource, NSTableViewDelegate, NSSplitViewDelegate,
-                NSToolbarDelegate> {
+                NSTableViewDataSource, NSTableViewDelegate, NSSplitViewDelegate> {
   NSSegmentedControl *mainMode;
   NSView *serviceSplit, *navigation;
   TunnelPane *tunnelPane;
   NSWindow *window;
   NSTableView *table;
   NSArray *services;
-  NSButton *removeButton;
   Workspace *workspace;
   NSOperationQueue *operations;
   BOOL refreshing, changing, reloadingTable;
@@ -476,13 +477,17 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   [self changeMode:nil];
   [tunnelPane selectProfile:identity];
 }
-- (void)workspaceCreateTunnel {
-  NSDictionary *service = [[[self selected] copy] autorelease];
+- (void)createTunnelForService:(NSDictionary *)service {
+  if (!service)
+    return;
   if ([[service objectForKey:@"orphaned"] boolValue])
     return;
   [mainMode setSelectedSegment:1];
   [self changeMode:nil];
   [tunnelPane createForService:service];
+}
+- (void)workspaceCreateTunnel {
+  [self createTunnelForService:[self selected]];
 }
 - (CGFloat)splitView:(NSSplitView *)s
     constrainMinCoordinate:(CGFloat)p
@@ -633,10 +638,11 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
     [pendingServiceSelection release];
     pendingServiceSelection = nil;
     if (pendingNewTunnel) {
+      NSDictionary *service = [[[self selected] copy] autorelease];
       [pendingNewTunnel release];
       pendingNewTunnel = nil;
-      [self performSelector:@selector(workspaceCreateTunnel)
-                 withObject:nil
+      [self performSelector:@selector(createTunnelForService:)
+                 withObject:service
                  afterDelay:.2];
     }
   }
@@ -761,7 +767,8 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   BOOL protected = [label isEqual:@"home.artemlab.cooling"] ||
                    [label isEqual:@"home.artemlab.fail2ban"] ||
                    [label isEqual:@"home.artemlab.personal-apps-backup"];
-  if (tag == 13 || ((tag == 1 || tag == 2) && protected)) {
+  BOOL controller = [label isEqual:@"home.artemlab.tunnel-agent"];
+  if (tag == 13 || ((tag == 1 || tag == 2) && (protected || controller))) {
     if (tag == 13 && ![[s objectForKey:@"removable"] boolValue]) {
       [self notice:@"Системная служба"
               text:@"Удаление охлаждения, защиты и общего планировщика копий "
@@ -776,8 +783,10 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
             tag == 13
                 ? [NSString stringWithFormat:
                       @"«%@» будет удалено без восстановления: данные, настройки, "
-                      @"резервные копии и связанные туннели.", [s objectForKey:@"display_name"]]
-                : @"Это временно приостановит защиту, охлаждение или проверку "
+                      @"резервные копии и связанные туннели. Подключённые внешние папки сохранятся.", [s objectForKey:@"display_name"]]
+                : controller
+                  ? @"Действие отключит все туннели. После запуска контроллера подключатся только автоматические туннели."
+                  : @"Это временно приостановит защиту, охлаждение или проверку "
                   @"копий. Настройка запуска при включении Mac сохранится."];
     [a addButtonWithTitle:tag == 13 ? @"Удалить без восстановления" : @"Продолжить"];
     [a addButtonWithTitle:@"Отмена"];

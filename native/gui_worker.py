@@ -98,6 +98,9 @@ async def run(payload, control=None):
                 print('RECONNECTING',flush=True)
                 await asyncio.sleep(delay)
                 delay=min(delay*2,30)
+    if adapter == 'personal-apps':
+        from migrated_apps import load_identity
+        payload['config']['_migration_identity'] = load_identity()
     task=asyncio.create_task(session_loop())
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, task.cancel)
@@ -118,8 +121,7 @@ async def run(payload, control=None):
             match=re.fullmatch(rb'ROUTE_(START|STOP) ([a-z0-9-]{36})\n',line)
             if match and adapter=='personal-apps':
                 guid=match[2].decode();enabled=match[1]==b'START'
-                from migrated_apps import IDENTITY
-                if guid not in IDENTITY['routes']:task.cancel();return
+                if guid not in payload['config']['_migration_identity']['routes']:task.cancel();return
                 if current is not None:
                     route_epochs[guid]=time.time()
                     await current.set_route(guid,enabled)

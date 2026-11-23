@@ -4,8 +4,54 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
+
+
+CREDENTIAL_NAMES = re.compile(
+    r'^(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|'
+    r'.*(?:^|[._-])(?:tokens?|secrets?|passwords?|credentials?|api[_-]?keys?)'
+    r'(?:[._-].*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:[._-].*)?)$',
+    re.IGNORECASE,
+)
+PRIVATE_KEY_SUFFIXES = {'.key', '.p12', '.pfx', '.kdbx', '.jks'}
+PRIVATE_KEY = re.compile(rb'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')
+
+
+def credential_path(path):
+    return any(CREDENTIAL_NAMES.fullmatch(part) or Path(part).suffix.lower() in PRIVATE_KEY_SUFFIXES
+               for part in path.parts)
+
+
+def credential_file(path):
+    # Detect PEM blocks in files whose names do not identify them as keys.
+    with path.open('rb') as stream:
+        return bool(PRIVATE_KEY.search(stream.read(16384)))
+
+
+def task_credentials(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone():
+        return []
+    return db.execute("SELECT key, value FROM settings WHERE key IN ('ai','journal')").fetchall()
+
+
+def set_task_credentials(path, credentials):
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone():
+            if credentials:
+                raise ValueError('Формат копии не поддерживает действующие настройки доступа.')
+            return
+        db.execute('PRAGMA secure_delete=ON')
+        db.execute("DELETE FROM settings WHERE key IN ('ai','journal')")
+        db.executemany('INSERT INTO settings(key,value) VALUES(?,?)', credentials)
+        db.commit()
+        db.execute('VACUUM')
+
+
+def clear_task_credentials(path):
+    """Remove Task Tracker integration credentials from a staged SQLite copy."""
+    set_task_credentials(path, [])
 
 
 def digest(path):
@@ -21,11 +67,16 @@ def snapshot(source, destination):
     entries=[]
     (destination/'Данные').mkdir(mode=0o700)
     for path in sorted(source.rglob('*')):
+        relative = path.relative_to(source)
+        if credential_path(relative):
+            continue
         if path.is_symlink():raise ValueError('В папке данных есть ссылки. Для копирования нужны обычные файлы.')
         if path.is_dir():
             (destination/'Данные'/path.relative_to(source)).mkdir(parents=True,exist_ok=True,mode=0o700)
             continue
         if not path.is_file():raise ValueError('В папке данных есть специальный файл.')
+        if credential_file(path):
+            continue
         # SQLite auxiliary files are captured by the online backup, not copied separately.
         if path.name.endswith(('-wal','-shm','-journal')):
             base=Path(str(path).rsplit('-',1)[0])
@@ -74,7 +125,7 @@ def verify(folder):
         return actual==expected
     except (OSError,ValueError,KeyError,TypeError,sqlite3.Error):return False
 
-def restore(source, data_directory):
+def restore(source, data_directory, *, prepare=None):
     """Service must be stopped by the privileged lifecycle controller first."""
     import tempfile
     import uuid
@@ -88,6 +139,21 @@ def restore(source, data_directory):
         shutil.copytree(source/'Данные',stage/'Данные',symlinks=True)
         shutil.copy2(source/'Состав.json',stage/'Состав.json')
         if not verify(stage):raise ValueError('Подготовленная копия повреждена.')
+        for copied in (stage/'Данные').rglob('*'):
+            if copied.is_file() and (credential_path(copied.relative_to(stage/'Данные')) or credential_file(copied)):
+                copied.unlink()
+        for live in data.rglob('*'):
+            if not live.is_file() or live.is_symlink():
+                continue
+            relative = live.relative_to(data)
+            if credential_path(relative) or credential_file(live):
+                target = stage/'Данные'/relative
+                if target.exists() and not target.is_file():
+                    raise ValueError('Путь действующего секрета занят в копии.')
+                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                shutil.copy2(live, target)
+        if prepare is not None:
+            prepare(stage/'Данные')
         data.rename(previous);moved=True
         try:(stage/'Данные').rename(data)
         except BaseException:

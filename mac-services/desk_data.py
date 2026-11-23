@@ -87,9 +87,18 @@ def metadata(label):
     else:
         kind='system';base=ROOT/'Tools';source=Path(d.get('WorkingDirectory')or'/usr/local/libexec');database=None
     logs=[]
+    streams = d.get('EnvironmentVariables', {}).get('ARTEMLAB_LOG_DIRECTORY')
+    if streams:
+        for filename, name in (('stdout.log', 'Основной журнал'), ('stderr.log', 'Ошибки')):
+            logs.append({'name':name, 'path':str(Path(streams)/filename)})
+    for key, name in (('ARTEMLAB_PREVIOUS_STDOUT', 'Прежний основной журнал'),
+                      ('ARTEMLAB_PREVIOUS_STDERR', 'Прежний журнал ошибок')):
+        path = d.get('EnvironmentVariables', {}).get(key)
+        if path and Path(path).is_absolute() and not any(row['path'] == path for row in logs):
+            logs.append({'name': name, 'path': path})
     for key,name in [('StandardOutPath','Основной журнал'),('StandardErrorPath','Ошибки')]:
         path=d.get(key)
-        if path and path not in[x['path']for x in logs]:logs.append({'name':name,'path':path})
+        if path and path != '/dev/null' and path not in[x['path']for x in logs]:logs.append({'name':name,'path':path})
     return {'kind':kind,'base':base,'source':source,'db':database,'logs':logs,'job':d,'label':label}
 def database(path):
     db=sqlite3.connect('file:'+str(path)+'?mode=ro',uri=True,timeout=3);db.row_factory=sqlite3.Row
@@ -106,10 +115,7 @@ def backup_path(meta,name):
     if meta['kind']not in('journal','tasks')or not re.fullmatch(r'\d{8}T\d{6}-\d{6}Z',str(name)):raise ValueError('Неверная копия.')
     sys.path.insert(0,str(Path(__file__).resolve().parent));import backup as backup_module
     backup_module.ROOT=ROOT
-    for base in [Path(backup_module.policy(meta['kind'])['destination']),meta['base']/'Backups']:
-        path=base/name
-        if not path.is_symlink()and path.is_dir()and path.resolve().parent==base.resolve():return path
-    raise ValueError('Копия недоступна.')
+    return backup_module.find_snapshot(meta['kind'], name)
 def verify_backup(meta,params):
     folder=backup_path(meta,params.get('snapshot',''));files=APPLICATIONS[LABELS[meta['kind']]]['databases']
     counts=[]
@@ -139,15 +145,12 @@ def known_secrets():
     return result
 def redact(text):
     for value in known_secrets():text=text.replace(value,'[скрыто]')
-    text=re.sub(r'(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}',r'\1[скрыто]',text)
+    text=re.sub(r'(?i)\b((?:Basic|Bearer)\s+)[A-Za-z0-9._~+/=-]+',r'\1[скрыто]',text)
+    text=re.sub(r'(?i)(https?://)[^/\s@]+@',r'\1[скрыто]@',text)
+    text=re.sub(r'(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----','[скрыто]',text)
     text=re.sub(r'''(?ix)((?:password|passwd|api[_-]?key|access[_-]?token|token|secret|authorization)["']?\s*[:=]\s*["']?)([^\s,"'};]+)''',r'\1[скрыто]',text)
     text=re.sub(r'gh[pousr]_[A-Za-z0-9_]{15,}|github_pat_[A-Za-z0-9_]{15,}','[скрыто]',text)
     return text
-EXTENSIONS={'.py','.m','.h','.inc','.sh','.md','.txt','.js','.mjs','.html','.css','.yaml','.yml','.toml','.json','.c','.cpp','.plist'}
-EXCLUDED={'.git','.venv','venv','vendor','node_modules','__pycache__','Data','Config','private','.Migration'}
-
-
-
 
 def publications(meta,params):
     try:profiles=read_plist(SUPPORT/'Profiles.plist')
@@ -165,7 +168,7 @@ def publications(meta,params):
         identity=p['id']
         st=worker_status(states.get(identity,{}).get('worker_pid'),SUPPORT)
         live=any(r.get('connected') for r in st.get('routes',{}).values() if r.get('local_port')==port)
-        url=URLS.get(kind,urls.get(identity,''));state=states.get(identity,{})
+        url=(URLS.get(kind,'') if adapter=='personal-apps' else urls.get(identity,'') or (URLS.get(kind,'') if adapter=='repovault' else ''));state=states.get(identity,{})
         status='Подключено'if live else state.get('status','Отключено')
         if adapter=='personal-apps'and not live:status='Отключено'if('1a084e3a-3220-4e57-a617-08bc793a3cfd'if kind=='journal'else'c3a3beee-1c80-4907-a729-72ff858d54da')in p.get('disabledRoutes',[])else'Соединение ещё не установлено'
         rows.append({'id':identity,'profile_id':identity,'title':service_display_name(meta['label'],meta['job'].get('Comment',p.get('name','Публикация'))),'url':url,'date':status,'status':'Собственный вход приложения'if p.get('applicationAuth')else'Публичный доступ'if p.get('public')else'Вход CloudPub','automatic':p.get('routeAutomatic',{}).get(route_guid,p.get('autoResume',bool(adapter)) and route_guid not in p.get('disabledRoutes',[])) if adapter=='personal-apps' else p.get('autoResume',bool(adapter)),'connected':live,'port':port,'adapter':adapter or'','route_guid':('1a084e3a-3220-4e57-a617-08bc793a3cfd'if kind=='journal'else'c3a3beee-1c80-4907-a729-72ff858d54da'if kind=='tasks'else'')})
@@ -179,39 +182,47 @@ def restore_data(meta,params):
         identity=params.get('snapshot','')
         if not re.fullmatch(r'\d{8}T\d{6}-\d{6}Z',identity):raise ValueError('Неверная копия.')
         backup_module.ROOT=ROOT;backup_module.refresh_apps()
-        source=None
-        for archive in (Path(backup_module.policy(key)['destination']),meta['base']/'Backups'):
-            candidate=archive/identity
-            if not candidate.is_symlink()and backup_module.complete(key,candidate):
-                source=candidate;break
-        if source is None:raise ValueError('Копия не проверена.')
         tools=ROOT/'Tools'
         with(tools/'Backup.lock').open('a+b')as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
+            source=backup_module.find_snapshot(key,identity)
             with contextlib.redirect_stdout(io.StringIO()):safety=backup_module.backup(key)
-            backup_module.generic_backup.restore(source,backup_module.data_directory(key))
+            from service_accounts import runtime_account, restore_data_access
+            import pwd
+            operator = pwd.getpwuid(os.getuid()).pw_name
+            role = runtime_account(meta['label'], operator)
+            prepare = (lambda staged: restore_data_access(staged, role.pw_name)) if role else None
+            backup_module.generic_backup.restore(source, backup_module.data_directory(key),
+                                                  prepare=prepare)
         return {'message':'Папка данных восстановлена; предварительная копия сохранена.','safety_backup':safety.name}
 
     # The privileged helper stops only the chosen launchd job, then runs this as artem.
     # This function never changes services or credentials.
     if meta['kind']not in('journal','tasks'):raise ValueError('Нет поддерживаемого формата восстановления.')
-    verify_backup(meta,params)
-    folder=backup_path(meta,params.get('snapshot',''));files=APPLICATIONS[LABELS[meta['kind']]]['databases']
+    files=APPLICATIONS[LABELS[meta['kind']]]['databases']
     tools=ROOT/'Tools';tools.mkdir(parents=True,exist_ok=True,mode=0o700)
     sys.path.insert(0,str(Path(__file__).resolve().parent));import backup as backup_module
     previous_root=backup_module.ROOT;backup_module.ROOT=ROOT
     with (tools/'Backup.lock').open('a+b')as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         import contextlib,io
+        verify_backup(meta,params)
+        folder=backup_path(meta,params.get('snapshot',''))
         with contextlib.redirect_stdout(io.StringIO()):safety=backup_module.backup(meta['kind'])
         staging=meta['base']/'Data'/('.restore-'+str(uuid.uuid4()));staging.mkdir(mode=0o700)
         replaced=[]
         mirror=meta['base']/'Data'/'entries'
         mirror_archive=mirror.with_name('.entries-before-restore-'+str(uuid.uuid4()))
         archived_mirror=False
+        active_credentials = []
+        if meta['kind'] == 'tasks':
+            with closing(database(meta['base']/'Data/spisok.sqlite3')) as live:
+                active_credentials = backup_module.generic_backup.task_credentials(live)
         try:
             for name in files:
                 shutil.copyfile(folder/name,staging/name);os.chmod(staging/name,0o600)
+            if meta['kind'] == 'tasks':
+                backup_module.generic_backup.set_task_credentials(staging/'spisok.sqlite3', active_credentials)
             if meta['kind']=='journal':
                 with closing(sqlite3.connect(staging/'journal.sqlite3'))as db, db:
                     pending=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='markdown_pending'").fetchone()
@@ -232,7 +243,10 @@ def restore_data(meta,params):
             if archived_mirror:
                 mirror_archive.rename(mirror)
             for name in replaced:
-                rollback=staging/(name+'.rollback');shutil.copyfile(safety/name,rollback);os.replace(rollback,meta['base']/'Data'/name)
+                rollback=staging/(name+'.rollback');shutil.copyfile(safety/name,rollback)
+                if meta['kind'] == 'tasks':
+                    backup_module.generic_backup.set_task_credentials(rollback, active_credentials)
+                os.replace(rollback,meta['base']/'Data'/name)
             raise
         finally:
             shutil.rmtree(staging,ignore_errors=True);backup_module.ROOT=previous_root

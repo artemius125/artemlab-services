@@ -12,14 +12,16 @@ import sys
 import time
 
 ENV_KEY = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,127}\Z')
+SENSITIVE_SETTING = re.compile(r'(?:^|[-_])(?:password|passwd|token|secret|credential|api[-_]?key|private[-_]?key)(?:[-_]|$)', re.I)
 LABEL = re.compile(r'home\.artemlab\.[a-z0-9.-]{1,80}\Z')
-RESERVED = {'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'ARTEMLAB_SERVICE_DATA', 'ARTEMLAB_SERVICE_PORT'}
+RESERVED = {'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'ARTEMLAB_SERVICE_DATA', 'ARTEMLAB_SERVICE_PORT', 'ARTEMLAB_LOG_DIRECTORY', 'ARTEMLAB_RUNTIME_OWNER_UID', 'ARTEMLAB_RUNTIME_STATE_DIRECTORY', 'ARTEMLAB_MANAGED_OWNER'}
 
-def private_plist(path):
+def private_plist(path, *, owner=None):
+    owner = os.getuid() if owner is None else owner
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         st = os.fstat(stream.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_size > 131072:
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != owner or st.st_mode & 0o077 or st.st_size > 131072:
             raise ValueError('Настройки должны принадлежать пользователю и иметь права 600.')
         return plistlib.load(stream)
 
@@ -36,6 +38,25 @@ def environment(text):
         # Values are literal. No source/eval, expansion, unquoting or secret logging.
         result[key] = value
     return result
+
+def validate_credential_references(data):
+    for key, value in environment(data.get('environment', '')).items():
+        if key.endswith('_FILE') and SENSITIVE_SETTING.search(key):
+            path = Path(value)
+            if not path.is_absolute():
+                raise ValueError('Для секретной переменной укажите абсолютный путь к закрытому файлу.')
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                    raise ValueError('Файл секрета должен принадлежать владельцу и быть закрыт для остальных.')
+        elif SENSITIVE_SETTING.search(key):
+            raise ValueError('Секретные значения указываются через переменные *_FILE.')
+    for argument in data.get('arguments', ()):
+        key = argument.split('=', 1)[0]
+        if key.startswith('-') and SENSITIVE_SETTING.search(key) and not key.lower().endswith(('-file', '_file')):
+            raise ValueError('В аргументах используйте путь к файлу секрета.')
+
 
 def configuration(data):
     env = environment(data.get('environment', ''))
@@ -79,9 +100,18 @@ def inspect(data, command, check_dependencies=True):
         if dependencies:
             result = subprocess.run(['/usr/bin/sudo', '-n', '/usr/local/libexec/artemlab-services', 'status'], capture_output=True, timeout=15)
             rows = plistlib.loads(result.stdout).get('services', []) if result.returncode == 0 else []
+            by_label = {row.get('label'): row for row in rows}
             for label in dependencies:
-                if not any(row.get('label') == label and row.get('pid', 0) > 0 for row in rows):
+                service = by_label.get(label, {})
+                if service.get('pid', 0) <= 0:
                     raise ValueError('Не запущена зависимая служба: ' + label)
+                port = service.get('local_port')
+                if port:
+                    try:
+                        with socket.create_connection(('127.0.0.1', port), timeout=2):
+                            pass
+                    except OSError:
+                        raise ValueError('Зависимая служба ещё не принимает соединения: ' + label) from None
         for connection in probes:
             host, port = connection.rsplit(':', 1)
             try:
@@ -108,7 +138,8 @@ def prepare(data):
 
 def write_state(path, message):
     import tempfile
-    target=Path(path).with_name('Runtime-state.plist')
+    diagnostic = os.environ.get('ARTEMLAB_RUNTIME_STATE_DIRECTORY')
+    target = (Path(diagnostic) if diagnostic else Path(path).parent)/'Runtime-state.plist'
     fd,pending=tempfile.mkstemp(prefix='.runtime-state-',dir=target.parent)
     try:
         with os.fdopen(fd,'wb') as stream:
@@ -121,7 +152,8 @@ def main():
     if os.geteuid() == 0:
         raise ValueError('Программа службы запускается только от обычного пользователя.')
     action, path = sys.argv[1:3]
-    data = private_plist(path)
+    owner = os.environ.get('ARTEMLAB_RUNTIME_OWNER_UID')
+    data = private_plist(path, owner=int(owner) if owner else None)
     if action == 'prepare':
         print(prepare(data))
         return
@@ -143,8 +175,13 @@ def main():
             if time.monotonic() >= deadline:
                 raise
             time.sleep(2)
-    write_state(path,'Подготовка завершена; запущена программа службы.')
+    write_state(path,'Подготовка завершена; передаём управление программе службы.')
     os.chdir(data['working_dir'])
+    log_directory = os.environ.get('ARTEMLAB_LOG_DIRECTORY')
+    if log_directory:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from service_logs import redirect
+        redirect(log_directory)
     env = dict(os.environ)
     env.update(extra)
     os.execve(command[0], command, env)

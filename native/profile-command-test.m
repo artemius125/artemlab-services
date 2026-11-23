@@ -6,20 +6,20 @@
 static NSString*TestSupport=nil;
 static NSString*SupportPath(){return TestSupport;}
 static NSDictionary*ServiceJob(NSString*label){return[label hasPrefix:@"home.artemlab.user."]?[NSDictionary dictionaryWithObjectsAndKeys:label,@"Label",NSUserName(),@"UserName",[NSDictionary dictionaryWithObject:[NSNumber numberWithInt:19092]forKey:@"ARTEMLAB_SERVICE_PORT"],@"EnvironmentVariables",nil]:nil;}
-static BOOL FailSignature=NO,RejectTrust=NO;
+static BOOL FailSignature=NO,RejectTrust=NO,FailWrite=NO;
 BOOL DeskProfileTrusted(NSDictionary*p){return !RejectTrust;}
 static NSString*CredentialAccount(NSDictionary*p){return[p objectForKey:@"credentialID"]?:[p objectForKey:@"id"];}
 static NSString*GetToken(NSString*account){return @"SYNTHETIC-ONLY-NOT-A-REAL-TOKEN";}
 NSData*DeskSignProfile(NSDictionary*p){return FailSignature?nil:[@"SYNTHETIC-HMAC"dataUsingEncoding:NSUTF8StringEncoding];}
 @interface App:NSObject{NSMutableArray*profiles;NSMutableDictionary*tasks;NSTableView*table;NSUInteger writes;}
--(void)stopID:(NSString*)identity;-(void)persist;-(NSArray*)snapshot;-(NSUInteger)writes;-(void)markRunning:(NSString*)identity;
+-(void)stopID:(NSString*)identity;-(BOOL)persist;-(NSArray*)snapshot;-(NSUInteger)writes;-(void)markRunning:(NSString*)identity;
 -(NSDictionary*)deletePublication:(NSDictionary*)r;-(NSDictionary*)publicationPolicy:(NSDictionary*)r;-(NSDictionary*)updateProfile:(NSDictionary*)request;-(NSDictionary*)deleteProfileRequest:(NSDictionary*)request;
 @end
 @implementation App
 -(void)profilesChanged{}
 -(id)init{if((self=[super init])){profiles=[NSMutableArray new];tasks=[NSMutableDictionary new];}return self;}
 -(void)stopID:(NSString*)identity{[tasks removeObjectForKey:identity];}
--(void)persist{writes++;}
+-(BOOL)persist{writes++;return !FailWrite;}
 -(NSArray*)snapshot{return profiles;}
 -(NSUInteger)writes{return writes;}
 -(void)markRunning:(NSString*)identity{[tasks setObject:[NSNull null]forKey:identity];}
@@ -33,6 +33,7 @@ int main(){NSAutoreleasePool*pool=[NSAutoreleasePool new];TestSupport=[[NSTempor
  CHECK([[[a updateProfile:r]objectForKey:@"ok"]boolValue]);CHECK([[a snapshot]count]==1);CHECK(![[[[a snapshot]objectAtIndex:0]objectForKey:@"autoResume"]boolValue]);
  RejectTrust=YES;NSUInteger beforeTrust=[a writes];CHECK(![[[a updateProfile:r]objectForKey:@"ok"]boolValue]);CHECK([a writes]==beforeTrust);RejectTrust=NO;
  [fields setObject:@"Changed"forKey:@"name"];FailSignature=YES;CHECK(![[[a updateProfile:r]objectForKey:@"ok"]boolValue]);CHECK([[[[a snapshot]objectAtIndex:0]objectForKey:@"name"]isEqual:@"Test"]);FailSignature=NO;
+ FailWrite=YES;CHECK(![[[a updateProfile:r]objectForKey:@"ok"]boolValue]);CHECK([[[[a snapshot]objectAtIndex:0]objectForKey:@"name"]isEqual:@"Test"]);FailWrite=NO;
  for(int n=0;n<6;n++){NSString*pid=[NSString stringWithFormat:@"12345678-1234-4234-8234-%012d",n];NSMutableDictionary*f=[[fields mutableCopy]autorelease];[f setObject:[NSString stringWithFormat:@"home.artemlab.user.service%d",n]forKey:@"serviceLabel"];CHECK([[[a updateProfile:[NSDictionary dictionaryWithObjectsAndKeys:pid,@"id",f,@"fields",nil]]objectForKey:@"ok"]boolValue]);}CHECK([[a snapshot]count]==7);NSMutableDictionary*duplicate=[[fields mutableCopy]autorelease];[duplicate setObject:@"home.artemlab.user.service0"forKey:@"serviceLabel"];CHECK(![[[a updateProfile:[NSDictionary dictionaryWithObjectsAndKeys:@"87654321-1234-4234-8234-123456789abc",@"id",duplicate,@"fields",nil]]objectForKey:@"ok"]boolValue]);
  [a markRunning:identity];CHECK(![[[a updateProfile:r]objectForKey:@"ok"]boolValue]);CHECK(![[[a deleteProfileRequest:r]objectForKey:@"ok"]boolValue]);
  NSMutableDictionary*pinned=[NSMutableDictionary dictionaryWithObjectsAndKeys:@"22222222-2222-4222-8222-222222222222",@"id",@"personal-apps",@"adapter",[NSNumber numberWithBool:YES],@"autoResume",[NSArray array],@"disabledRoutes",nil];[(NSMutableArray*)[a snapshot]addObject:pinned];NSArray*pubs=ALPublications([NSArray arrayWithObject:pinned]);CHECK([pubs count]==2);CHECK(![[[pubs objectAtIndex:0]objectForKey:@"publicationID"]isEqual:[[pubs objectAtIndex:1]objectForKey:@"publicationID"]]);NSDictionary*policy=[NSDictionary dictionaryWithObjectsAndKeys:@"22222222-2222-4222-8222-222222222222",@"id",[NSDictionary dictionaryWithObjectsAndKeys:@"1a084e3a-3220-4e57-a617-08bc793a3cfd",@"route",[NSNumber numberWithBool:NO],@"automatic",nil],@"fields",nil];CHECK([[[a publicationPolicy:policy]objectForKey:@"ok"]boolValue]);NSDictionary*after=[[a snapshot]lastObject];CHECK(![[[after objectForKey:@"routeAutomatic"]objectForKey:@"1a084e3a-3220-4e57-a617-08bc793a3cfd"]boolValue]);CHECK([[[after objectForKey:@"routeAutomatic"]objectForKey:@"c3a3beee-1c80-4907-a729-72ff858d54da"]boolValue]);FailSignature=YES;CHECK(![[[a publicationPolicy:policy]objectForKey:@"ok"]boolValue]);FailSignature=NO;

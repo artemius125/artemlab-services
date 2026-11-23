@@ -111,27 +111,28 @@
         NSMutableDictionary *profile = nil;
         for (NSMutableDictionary *p in profiles) {
           if ([[p objectForKey:@"id"] isEqual:[payload objectForKey:@"id"]]) {
-            profile = p;
+            profile = [[p retain] autorelease];
             break;
           }
           row++;
         }
-        if (profile && [action isEqual:@"start"] && [profile objectForKey:@"securitySignature"] &&
-            !DeskProfileTrusted(profile)) {
+        BOOL trusted = profile && DeskProfileTrusted(profile);
+        if (profile && !trusted) {
+          if ([action isEqual:@"stop"]) {
+            [self stopID:[profile objectForKey:@"id"]];
+            ok = YES;
+            message = @"Соединение остановлено.";
+          } else {
+            message = @"Настройки изменены вне панели.";
+          }
           profile = nil;
-          message = @"Настройки изменены вне панели. Подтвердите их в "
-                    @"CloudPub Desk.";
         }
         if (profile && [action isEqual:@"start"] &&
-          DeskRemovalPending([profile objectForKey:@"id"],[payload objectForKey:@"route"])) {
-        profile = nil;
-        message = @"Сначала завершите удаление этого адреса.";
-      }
-      if (profile) {
-          NSData *profileSignature = DeskSignProfile(profile);
-          if (profileSignature)
-            [profile setObject:profileSignature forKey:@"securitySignature"];
-          [self persist];
+            DeskRemovalPending([profile objectForKey:@"id"], [payload objectForKey:@"route"])) {
+          profile = nil;
+          message = @"Сначала завершите удаление этого адреса.";
+        }
+        if (profile) {
           NSString *identity = [profile objectForKey:@"id"];
           NSString *route = [payload objectForKey:@"route"];
           BOOL personal = [[profile objectForKey:@"adapter"] isEqual:@"personal-apps"];
@@ -148,11 +149,14 @@
               [disabled removeObject:route];
             else if (![disabled containsObject:route])
               [disabled addObject:route];
-            [profile setObject:disabled forKey:@"disabledRoutes"];
-            NSData *signature = DeskSignProfile(profile);
-            if (signature)
-              [profile setObject:signature forKey:@"securitySignature"];
-            [self persist];
+            NSMutableDictionary *copy = [[profile mutableCopy] autorelease];
+            [copy setObject:disabled forKey:@"disabledRoutes"];
+            if (!SealProfile(copy, YES) || ![self commitProfile:copy replacing:profile]) {
+              if ([action isEqual:@"stop"])
+                [self stopID:identity];
+              message = [ProfileWriteFailed() objectForKey:@"message"];
+              goto reply;
+            }
             NSFileHandle *writer = [inputs objectForKey:identity];
             if (writer) {
               @try {
@@ -172,13 +176,16 @@
               ok = YES;
           } else if (personal) {
             BOOL on = [action isEqual:@"start"];
-            if (on)
-              [profile setObject:[profile objectForKey:@"removedRoutes"] ?: [NSArray array]
-                          forKey:@"disabledRoutes"];
-            NSData *sig = DeskSignProfile(profile);
-            if (sig)
-              [profile setObject:sig forKey:@"securitySignature"];
-            [self persist];
+            if (on) {
+              NSMutableDictionary *copy = [[profile mutableCopy] autorelease];
+              [copy setObject:[profile objectForKey:@"removedRoutes"] ?: [NSArray array]
+                        forKey:@"disabledRoutes"];
+              if (!SealProfile(copy, YES) || ![self commitProfile:copy replacing:profile]) {
+                message = [ProfileWriteFailed() objectForKey:@"message"];
+                goto reply;
+              }
+              profile = copy;
+            }
             if (on) {
               NSFileHandle *writer = [inputs objectForKey:identity];
               if (writer) {
@@ -202,9 +209,7 @@
             if ([action isEqual:@"start"]) {
               if (![tasks objectForKey:identity]) {
                 [self selectProfileAtIndex:row];
-                suppressPublicPrompt = [[payload objectForKey:@"publicConfirmed"] boolValue];
                 [self start:nil];
-                suppressPublicPrompt = NO;
               }
               ok = [tasks objectForKey:identity] != nil;
             } else {
@@ -220,6 +225,7 @@
       }
     }
   }
+reply:;
   NSMutableDictionary *reply = [NSMutableDictionary
       dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:ok], @"ok", message, @"message", nil];
   if (nonce) [reply setObject:nonce forKey:@"nonce"];

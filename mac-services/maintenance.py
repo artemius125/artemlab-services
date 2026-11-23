@@ -272,6 +272,44 @@ def health(meta,port):
         with socket.create_connection(('127.0.0.1',port),timeout=2):return 'Локальный порт принимает соединения'
     except OSError:return 'Локальный порт не отвечает'
 
+def overview_paths(meta, port):
+    kind = meta['kind']
+    options = meta['job'].get('EnvironmentVariables', {})
+    https = kind in ('journal', 'tasks', 'vault') or options.get('ARTEMLAB_ORIGIN_PROTOCOL') == 'https'
+    socket_port = 8443 if kind == 'vault' else port
+    local_url = '%s://127.0.0.1:%d/' % ('https' if https else 'http', socket_port) if socket_port else ''
+    paths = {}
+    if kind != 'system':
+        candidates = {
+            'source': meta['job'].get('WorkingDirectory') if kind == 'custom' else str(meta['source']),
+            'data': options.get('ARTEMLAB_SERVICE_DATA') or str(meta['base']/'Data'),
+            'logs': str(Path(meta['logs'][0]['path']).parent) if meta['logs'] else '',
+            'backups': str(meta['base']/'Backups') if kind != 'vault' else str(data.VAULT_COPIES),
+        }
+        if kind == 'vault':
+            candidates['data'] = str(meta['base'])
+        else:
+            backup.ROOT = ROOT
+            backup.refresh_apps()
+            key = backup_key(meta)
+            if key in backup.APPS:
+                try:
+                    candidates['backups'] = backup.policy(key)['destination']
+                except (OSError, ValueError):
+                    pass
+        paths = {key: value for key, value in candidates.items()
+                 if value and Path(value).is_absolute() and Path(value).is_dir()}
+    result = {'local_url': local_url, 'finder_paths': paths}
+    if kind == 'custom':
+        try:
+            runtime = data.read_plist(meta['base']/'Runtime-state.plist', maximum=4096)
+            if isinstance(runtime, dict) and isinstance(runtime.get('message'), str):
+                result['runtime_state'] = data.redact(runtime['message'])[:400]
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            pass
+    return result
+
+
 def overview(meta,params):
     pub=data.publications(meta,params)
     port=pub['port']
@@ -328,7 +366,7 @@ def overview(meta,params):
         last=(session,stamp)
         cpu_series.append(dict(t=stamp,session=group,gap_seconds=gap,**{'in':cpu/n,'out':0}))
         ram_series.append(dict(t=stamp,session=group,gap_seconds=gap,**{'in':rss/n/1024,'out':0}))
-    return {'cpu_series':cpu_series,'ram_series':ram_series,'publications':pub['rows'],'port':port,'health':health(meta,port),'traffic':dict(totals,active=active),'series':points,'range_start':start,'range_end':end,'message':'Пробелы на графике обозначают отсутствие измерений. Счётчик соединений показывает подключения к туннелю.','local_address':('127.0.0.1:'+str(port))if port else'','has_samples':bool(points)}
+    return {**overview_paths(meta, port),'cpu_series':cpu_series,'ram_series':ram_series,'publications':pub['rows'],'port':port,'health':health(meta,port),'traffic':dict(totals,active=active),'series':points,'range_start':start,'range_end':end,'message':'Пробелы на графике обозначают отсутствие измерений. Счётчик соединений показывает подключения к туннелю.','local_address':('127.0.0.1:'+str(port))if port else'','has_samples':bool(points)}
 
 
 def backup_key(meta):
@@ -338,10 +376,7 @@ def backup_result(meta,params):
     if key not in backup.APPS:return {'rows':[],'supported':False,'manage_url':data.URLS.get(key,''),'message':'Копирование этой службы настраивается в её собственном приложении.'if key=='vault'else'Для этой службы отдельная копия не требуется. Данные приложений здесь не просматриваются.'}
     cfg,legacy_since=backup.policy_details(key)
     app=backup.application_state(key)
-    if params.get('save_policy'):
-        cfg=backup.save_policy(key,{**cfg,**params['policy']})
-        legacy_since=''
-    data_backup_base=meta['base']/'Backups';destination=Path(cfg['destination'])
+    destination=Path(cfg['destination'])
     rows=[]
     destination_parent=backup.destination_access(key,cfg)
     available=destination_parent.is_dir() and os.access(destination_parent,os.W_OK)
@@ -350,16 +385,17 @@ def backup_result(meta,params):
         storage['same_device']=destination_parent.stat().st_dev==backup.data_directory(key).stat().st_dev
     except OSError:
         pass
-    # Keep the default archive accessible after moving new copies to another folder.
-    for base in dict.fromkeys([destination,data_backup_base]):
+    for base in backup.archive_destinations(key):
         for p in sorted(base.glob('*'),reverse=True):
             if not re.fullmatch(r'\d{8}T\d{6}-\d{6}Z',p.name)or p.is_symlink()or not p.is_dir():continue
+            if not backup.snapshot_metadata(key,p):
+                continue
             try:
                 date=datetime.strptime(p.name,'%Y%m%dT%H%M%S-%fZ').replace(tzinfo=timezone.utc)
                 size=backup.snapshot_size(p)
             except (OSError,ValueError):
                 continue
-            good=backup.complete(key,p)
+            good=backup.complete(key,p,deep=False)
             if base==destination and good:storage['destination_bytes']+=size
             rows.append({'id':p.name,'title':date.astimezone(data.TZ).strftime('%d.%m.%Y %H:%M:%S'),'status':'Проверена при создании'if good else'Неполная копия','complete':good,'restorable':good and app['installed'],'path':str(p),'size':size})
     rows.sort(key=lambda r:r['id'],reverse=True)
@@ -380,12 +416,29 @@ def backup_result(meta,params):
         except (KeyError,ValueError):next_text='Копия будет создана при ближайшей автоматической проверке'
     if legacy_since and cfg['enabled']:
         next_text+=' · Архивация сохранена по копии от '+data.fmt(legacy_since)
-    return {'rows':rows[:300],'supported':True,'policy':cfg,'state':state,'message':next_text+' • Проверка каждый час работы Mac','saved':bool(params.get('save_policy')),'success_title':data.fmt(state.get('success_utc','')),**app,**storage,'archive_available':any(row['complete'] for row in rows),'archive_orphaned_legacy_since':legacy_since}
+    return {'rows':rows[:300],'supported':True,'policy':cfg,'state':state,'message':next_text+' • Проверка каждый час работы Mac','success_title':data.fmt(state.get('success_utc','')),**app,**storage,'archive_available':any(row['complete'] for row in rows),'archive_orphaned_legacy_since':legacy_since}
 
-def selected_backup(meta,params):
-    available=backup_result(meta,{})['rows'];row=next((r for r in available if r['path']==params.get('path')),None)
-    if not row:raise ValueError('Копия недоступна. Обновите список.')
-    return Path(row['path'])
+def save_backup_policy(meta, params):
+    key = backup_key(meta)
+    backup.ROOT = ROOT
+    backup.refresh_apps()
+    policy = params.get('policy')
+    if key not in backup.APPS or not isinstance(policy, dict):
+        raise ValueError('Неверная настройка копирования.')
+    backup.save_policy(key, {**backup.policy(key), **policy})
+    return {'message': 'Настройки копирования сохранены.'}
+
+
+def selected_backup(meta, params):
+    key = backup_key(meta)
+    backup.ROOT = ROOT
+    backup.refresh_apps()
+    if key not in backup.APPS:
+        raise ValueError('Копия недоступна.')
+    folder = Path(params.get('path', ''))
+    if folder.parent not in backup.archive_destinations(key) or not backup.complete(key, folder, deep=False):
+        raise ValueError('Копия недоступна. Обновите список.')
+    return folder
 def verify(meta,params):
     folder=selected_backup(meta,params);counts=[]
     if meta['kind']=='custom':
@@ -419,7 +472,7 @@ def logs(meta,params):
     for p in data.publications(meta,{})['rows']:
         path=data.SUPPORT/'Events'/(p['profile_id']+'.log');sources.append({'path':str(path),'name':'Соединение CloudPub'})
     for source in sources:
-        paths=[Path(source['path']+'.1'),Path(source['path'])];kept=[]
+        paths=[Path(source['path']+suffix) for suffix in ('.2','.1','')];kept=[]
         for path in paths:
             try:
                 with path.open('rb')as f:
@@ -429,16 +482,18 @@ def logs(meta,params):
                 for line in raw.splitlines():
                     value=log_time(line)
                     if value is not None:stamp=value
-                    if stamp is None:undated+=1;continue
-                    if not start<=stamp<=end:continue
+                    if stamp is not None and not start<=stamp<=end:continue
                     if query and query not in line.casefold():continue
                     if only_errors and not any(x in line.casefold()for x in('error','exception','traceback','failed','warning','ошиб','не удалось','отказ','не подтвержден')):continue
+                    if stamp is None:
+                        undated += 1
+                        line = '[без даты] ' + line
                     kept.append(line)
             except PermissionError:kept.append('Этот системный журнал доступен только администратору.')
             except FileNotFoundError:pass
         if kept:blocks.append('— '+source['name']+' —\n'+'\n'.join(kept[-1500:]))
     message='Показаны сообщения с датой за выбранный период.'
-    if undated:message+=' Старые строки без даты: '+str(undated)+' (не отнесены к периоду).'
+    if undated:message+=' Старые строки без даты: '+str(undated)+' (показаны с пометкой).'
     if truncated:message+=' Большие журналы прочитаны частично.'
     return {'text':data.redact('\n\n'.join(blocks))or'Сообщений за выбранный период нет.','message':message}
 
@@ -455,7 +510,7 @@ def main():
     elif action=='set-history-policy':result=save_history_policy(label,params)
     else:
         meta=data.metadata(label)
-        actions={'overview':overview,'backups':backup_result,'logs':logs,'verify':verify,'backup-now':create_backup}
+        actions={'overview':overview,'backups':backup_result,'logs':logs,'verify':verify,'backup-now':create_backup,'save-backup-policy':save_backup_policy}
         if action not in actions:raise ValueError('Неизвестное действие.')
         result=actions[action](meta,params)
     result['ok']=True;sys.stdout.buffer.write(plistlib.dumps(result,fmt=plistlib.FMT_BINARY))

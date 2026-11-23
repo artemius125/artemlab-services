@@ -3,11 +3,12 @@
 The shell dispatcher routes read-only status to the native helper.
 Mutation is invoked through macOS administrator authorization by the UI.
 """
-import os,sys,re,stat,plistlib,subprocess,pwd,uuid,shutil,time,tempfile,fcntl
+import os,sys,re,stat,plistlib,subprocess,pwd,uuid,shutil,tempfile,fcntl
 from contextlib import contextmanager
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import service_runtime
+from service_accounts import REGISTRY, owned_job, registrations, runtime_account
 BASE=Path('/Library/LaunchDaemons')
 BOOT_POLICY=Path('/var/db/artemlab-services/boot-policy.plist')
 USER=None
@@ -82,6 +83,20 @@ def write_atomic(path,content,mode,user=None):
         if user:os.seteuid(0);os.setegid(old_gid)
 
 @contextmanager
+def file_owner_for_read(user):
+    old_gid = os.getegid()
+    os.setegid(user.pw_gid)
+    try:
+        os.seteuid(user.pw_uid)
+        try:
+            yield
+        finally:
+            os.seteuid(0)
+    finally:
+        os.setegid(old_gid)
+
+
+@contextmanager
 def service_transaction(path,runtime,user,label,update,was_running):
     previous_job=path.read_bytes()if update else None
     previous_runtime=None
@@ -110,6 +125,20 @@ def service_transaction(path,runtime,user,label,update,was_running):
             if was_running and launch('start',label).returncode:raise RuntimeError('rollback could not start service')
         raise
 
+def dependency_graph(registered, user):
+    graph = {}
+    for other in registered:
+        if not other.startswith('home.artemlab.user.'):continue
+        config=HOME/'Servers/Custom'/other[len('home.artemlab.user.'):]/'Runtime.plist'
+        if not config.exists():continue
+        fd=os.open(config,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb')as stream:
+            st=os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode)or st.st_uid!=user.pw_uid or st.st_mode&0o077 or st.st_size>131072:raise ValueError('unsafe dependency configuration')
+            graph[other]=plistlib.load(stream).get('dependencies',[])
+    return graph
+
+
 def create_service(identity,update=False):
     if str(uuid.UUID(identity))!=identity:raise ValueError('invalid service ID')
     label='home.artemlab.user.'+identity;user=pwd.getpwnam(USER)
@@ -122,20 +151,14 @@ def create_service(identity,update=False):
     if len(raw)>32768:raise ValueError('oversized request')
     request_data=plistlib.loads(raw)
     name,command,cwd,port,auto=validate_request(request_data)
+    with file_owner_for_read(user):
+        service_runtime.validate_credential_references(request_data)
     dependencies=request_data.get('dependencies',[])
     registered=read_jobs()
     if label in dependencies or any(x not in registered for x in dependencies):raise ValueError('unknown or self dependency')
     # Validate the entire dependency graph before unloading anything.
-    graph={label:dependencies}
-    for other in registered:
-        if not other.startswith('home.artemlab.user.') or other==label:continue
-        config=HOME/'Servers/Custom'/other[len('home.artemlab.user.'):]/'Runtime.plist'
-        if not config.exists():continue
-        fd=os.open(config,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-        with os.fdopen(fd,'rb')as stream:
-            st=os.fstat(stream.fileno())
-            if not stat.S_ISREG(st.st_mode)or st.st_uid!=user.pw_uid or st.st_mode&0o077 or st.st_size>131072:raise ValueError('unsafe dependency configuration')
-            graph[other]=plistlib.load(stream).get('dependencies',[])
+    graph = dependency_graph(registered, user)
+    graph[label] = dependencies
     def visit(node,active,done):
         if node in active:raise ValueError('cyclic service dependency')
         if node in done:return
@@ -150,35 +173,90 @@ def create_service(identity,update=False):
     was_running=False
     if update:
         jobs=read_jobs()
-        if label not in jobs or jobs[label][1].get('UserName')!=USER:raise ValueError('not a managed user service')
+        if label not in jobs or not owned_job(label, jobs[label][1], USER):raise ValueError('not a managed user service')
         was_running=bool(re.search(r'"PID"\s*=',launch('list',label).stdout))
-        backup=Path('/var/root/artemlab-security-backups');backup.mkdir(exist_ok=True)
-        shutil.copy2(path,backup/('user-service-'+identity+'-'+str(time.time_ns())+'.plist'))
     logs=Path('/var/log/artemlab-services')/identity
     for directory in[logs.parent,logs]:
         directory.mkdir(exist_ok=True)
         st=directory.lstat()
         if not stat.S_ISDIR(st.st_mode)or st.st_uid!=0 or st.st_mode&0o022:raise ValueError('unsafe log directory')
         os.chmod(directory,0o755)
-    for namepart in['stdout.log','stderr.log']:
-        fd=os.open(logs/namepart,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
-        st=os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode)or st.st_nlink!=1:os.close(fd);raise ValueError('unsafe log file')
-        os.fchown(fd,user.pw_uid,user.pw_gid);os.fchmod(fd,0o600);os.close(fd)
-    env={'HOME':str(HOME),'PATH':'/opt/local/bin:/usr/bin:/bin','PYTHONDONTWRITEBYTECODE':'1','ARTEMLAB_SERVICE_DATA':str(request_data.get('data_directory')or base/'Data'),'ARTEMLAB_SERVICE_PORT':str(port),'ARTEMLAB_ORIGIN_PROTOCOL':request_data.get('origin_protocol','http'),'ARTEMLAB_ORIGIN_CA':request_data.get('origin_ca','')}
-    job={'Label':label,'Comment':name,'UserName':USER,'GroupName':'staff','ProgramArguments':command,'WorkingDirectory':cwd,'RunAtLoad':auto,'KeepAlive':auto and bool(plistlib.loads(raw).get('keepalive',True)),'ThrottleInterval':10,'Umask':63,'EnvironmentVariables':env,'StandardOutPath':str(logs/'stdout.log'),'StandardErrorPath':str(logs/'stderr.log')}
+    role = runtime_account(label, USER)
+    if role is None:
+        streams = logs/'Streams'
+        try:
+            streams.mkdir(mode=0o700)
+            os.chown(streams, user.pw_uid, user.pw_gid)
+        except FileExistsError:
+            pass
+        info = streams.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != user.pw_uid or info.st_mode & 0o077:
+            raise ValueError('unsafe service log directory')
+    streams = logs/'Streams'
+    env={'HOME':str(HOME),'PATH':'/opt/local/bin:/usr/bin:/bin','PYTHONDONTWRITEBYTECODE':'1','ARTEMLAB_SERVICE_DATA':str(request_data.get('data_directory')or base/'Data'),'ARTEMLAB_SERVICE_PORT':str(port),'ARTEMLAB_ORIGIN_PROTOCOL':request_data.get('origin_protocol','http'),'ARTEMLAB_ORIGIN_CA':request_data.get('origin_ca',''),'ARTEMLAB_LOG_DIRECTORY':str(streams)}
+    job={'Label':label,'Comment':name,'UserName':USER,'GroupName':'staff','ProgramArguments':command,'WorkingDirectory':cwd,'RunAtLoad':auto,'KeepAlive':auto and request_data.get('keepalive',True),'ThrottleInterval':10,'Umask':63,'EnvironmentVariables':env,'StandardOutPath':'/dev/null','StandardErrorPath':'/dev/null'}
     runtime=base/'Runtime.plist'
     # Runtime and launchd plist form one change. Roll back both if a write or
     # launchctl operation fails, including a failed restart after unloading.
-    with service_transaction(path,runtime,user,label,update,was_running):
-        write_atomic(runtime,plistlib.dumps(dict(request_data,command=command)),0o600,user)
-        job['ProgramArguments']=['/opt/local/bin/python3.12','-I','-B',str(HOME/'Servers/Tools/service_runtime.py'),'run',str(runtime)]
-        if update and launch('list',label).returncode==0:
-            if launch('unload',str(path)).returncode:raise RuntimeError('unable to unload service')
-        remember_keepalive(label,request_data.get('keepalive',True))
-        write_atomic(path,plistlib.dumps(job),0o644)
-        if (not update or was_running)and launch('load',str(path)).returncode:raise RuntimeError('unable to load service')
-        if (not update or was_running)and launch('start',label).returncode:raise RuntimeError('unable to start service')
+    job['ProgramArguments'] = ['/opt/local/bin/python3.12','-I','-B',str(HOME/'Servers/Tools/service_runtime.py'),'run',str(runtime)]
+    with file_owner_for_read(user):
+        previous = service_runtime.private_plist(runtime, owner=user.pw_uid) if update else {}
+    next_settings = dict(request_data, command=command)
+    if role:
+        if not update or any(previous.get(field) != next_settings.get(field) for field in (
+            'working_dir', 'program', 'data_directory', 'interpreter',
+            'origin_ca', 'environment', 'requirements', 'dependencies',
+        )):
+            raise ValueError('Пути и права изолированной службы меняются через системное развёртывание.')
+        prior_job = registered[label][1]
+        job['UserName'] = role.pw_name
+        job['GroupName'] = prior_job['GroupName']
+        job['WorkingDirectory'] = prior_job['WorkingDirectory']
+        job['EnvironmentVariables'] = dict(prior_job.get('EnvironmentVariables', {}),
+                                           **{'ARTEMLAB_SERVICE_PORT':str(port),
+                                              'ARTEMLAB_ORIGIN_PROTOCOL':env['ARTEMLAB_ORIGIN_PROTOCOL']})
+        job['StandardOutPath'] = prior_job['StandardOutPath']
+        job['StandardErrorPath'] = prior_job['StandardErrorPath']
+        job['ProgramArguments'] = prior_job['ProgramArguments']
+    metadata_keys = {'name', 'autostart', 'keepalive'}
+    start_required = not update or was_running
+    if update and all(previous.get(key) == next_settings.get(key)
+                      for key in (previous.keys() | next_settings.keys()) - metadata_keys):
+        # launchd reads changed boot policy on next load. Do not restart for text/boot settings.
+        start_required = False
+        write_atomic(runtime, plistlib.dumps(next_settings), 0o600, user)
+        try:
+            write_atomic(path, plistlib.dumps(job), 0o644)
+            remember_keepalive(label, request_data.get('keepalive', True))
+        except BaseException:
+            write_atomic(runtime, plistlib.dumps(previous), 0o600, user)
+            write_atomic(path, plistlib.dumps(registered[label][1]), 0o644)
+            raise
+        print('USER_SERVICE_SAVED')
+        return
+    origin_keys = ('port', 'origin_protocol', 'origin_ca')
+    if update and any(previous.get(key) != next_settings.get(key) for key in origin_keys):
+        with file_owner_for_read(user):
+            profile_path = HOME/'Library/Application Support/CloudPub Desk/Profiles.plist'
+            try:
+                publications = service_runtime.private_plist(profile_path)
+            except FileNotFoundError:
+                publications = []
+        if not isinstance(publications, list) or any(
+            profile.get('serviceLabel') == label for profile in publications
+        ):
+            raise ValueError('Сначала удалите туннель этой службы, затем измените локальный адрес.')
+    with service_transaction(path, runtime, user, label, update, was_running):
+        write_atomic(runtime, plistlib.dumps(next_settings), 0o600, user)
+        if update and launch('list', label).returncode == 0:
+            if launch('unload', str(path)).returncode:
+                raise RuntimeError('unable to unload service')
+        remember_keepalive(label, request_data.get('keepalive', True))
+        write_atomic(path, plistlib.dumps(job), 0o644)
+        if start_required and launch('load', str(path)).returncode:
+            raise RuntimeError('unable to load service')
+        if start_required and launch('start', label).returncode:
+            raise RuntimeError('unable to start service')
     print('USER_SERVICE_SAVED')
 
 USER_APPLICATIONS = {
@@ -189,14 +267,31 @@ USER_APPLICATIONS = {
 CUSTOM_LABEL = re.compile(r'home\.artemlab\.user\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})')
 
 
-def remove_service(label):
+def remove_service(label, *, preflight=False):
     custom = CUSTOM_LABEL.fullmatch(label)
     if label not in USER_APPLICATIONS and not custom:
         raise ValueError('Эту службу нельзя удалить.')
     jobs = read_jobs()
     path = BASE/(label+'.plist')
+    user = pwd.getpwnam(USER)
+    dependents = sorted(other for other, dependencies in dependency_graph(jobs, user).items()
+                        if label in dependencies)
+    if dependents:
+        raise ValueError('Удаление заблокировано зависимыми службами: ' + ', '.join(dependents))
+    if label in jobs and not owned_job(label, jobs[label][1], USER):
+        raise ValueError('Служба принадлежит другому пользователю.')
+    if label not in jobs and (path.exists() or path.is_symlink() or launch('list', label).returncode == 0):
+        raise ValueError('Не удалось проверить регистрацию службы.')
+    purge_command = ['/usr/bin/sudo', '-u', USER, '-H', '/opt/local/bin/python3.12',
+                     '-I', '-B', str(HOME/'Servers/Tools/backup.py')]
+    check = subprocess.run([*purge_command, 'purge-preflight', label], capture_output=True, text=True)
+    if check.returncode:
+        raise ValueError(check.stderr.strip() or 'Не удалось проверить план удаления.')
+    if preflight:
+        return
+    role = runtime_account(label, USER)
     if label in jobs:
-        if jobs[label][1].get('UserName') != USER:
+        if not owned_job(label, jobs[label][1], USER):
             raise ValueError('Служба принадлежит другому пользователю.')
         if launch('list', label).returncode == 0:
             if launch('unload', str(path)).returncode and launch('list', label).returncode == 0:
@@ -218,6 +313,16 @@ def remove_service(label):
         if log_dir.is_dir():
             if log_dir.resolve() != log_dir or log_dir.stat().st_uid != 0:
                 raise ValueError('Недопустимая папка журналов.')
+            streams = log_dir/'Streams'
+            if streams.exists() or streams.is_symlink():
+                info = streams.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != user.pw_uid:
+                    raise ValueError('Недопустимая папка журналов.')
+                with file_owner_for_read(user):
+                    for name in ('stdout.log', 'stderr.log'):
+                        for suffix in ('', '.1', '.2'):
+                            (streams/(name+suffix)).unlink(missing_ok=True)
+                streams.rmdir()
             for name in ('stdout.log', 'stderr.log'):
                 (log_dir/name).unlink(missing_ok=True)
             log_dir.rmdir()
@@ -238,17 +343,105 @@ def remove_service(label):
                 if saved.resolve() != saved:
                     raise ValueError(f'Недопустимая ссылка в архиве: {saved}')
                 shutil.rmtree(saved)
-    subprocess.run(['/usr/bin/sudo', '-u', USER, '-H', '/opt/local/bin/python3.12',
-                    '-I', '-B', str(HOME/'Servers/Tools/backup.py'), 'purge', label],
-                   check=True)
+    subprocess.run([*purge_command, 'purge', label], check=True)
+    if role:
+        if label == 'home.artemlab.repovault':
+            bridge = REGISTRY.with_name('VaultLink')
+            if bridge.exists() or bridge.is_symlink():
+                info = bridge.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != role.pw_uid:
+                    raise ValueError('Небезопасная папка сокета RepoVault.')
+                endpoint = bridge/'knowledge-library.sock'
+                if endpoint.exists() or endpoint.is_symlink():
+                    info = endpoint.lstat()
+                    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != role.pw_uid:
+                        raise ValueError('Небезопасный путь сокета RepoVault.')
+                    endpoint.unlink()
+                bridge.rmdir()
+        for folder in ('/Groups/', '/Users/'):
+            record = folder+role.pw_name
+            found = call('/usr/bin/dscl', '.', '-read', record)
+            if found.returncode == 0 and call('/usr/bin/dscl', '.', '-delete', record).returncode:
+                raise ValueError('Не удалось удалить системную учётную запись службы.')
+        current = registrations()
+        del current[label]
+        write_atomic(REGISTRY, plistlib.dumps(current), 0o644)
     print('USER_APPLICATION_REMOVED')
+
+
+def enable_builtin_logs(label):
+    import service_logs
+    import socket
+    import time
+
+    directories = {
+        'home.artemlab.voice-journal': HOME/'Servers/Voice Journal/Logs/Bounded',
+        'home.artemlab.repovault': HOME/'Library/Logs/ArtemLab/RepoVault/Bounded',
+        'home.artemlab.personal-apps-backup': HOME/'Servers/Logs/Bounded-Backup',
+    }
+    endpoints = {'home.artemlab.voice-journal': 8787, 'home.artemlab.repovault': 8443}
+    if label not in directories:
+        raise ValueError('Ротация для этой службы настраивается отдельно.')
+    path, job = read_jobs()[label]
+    if not owned_job(label, job, USER):
+        raise ValueError('Неожиданный владелец задания.')
+    if job.get('EnvironmentVariables', {}).get('ARTEMLAB_LOG_DIRECTORY'):
+        print('SERVICE_LOGS_ALREADY_BOUNDED')
+        return
+    directory = directories[label]
+    owner = pwd.getpwnam(USER)
+    with file_owner_for_read(owner):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner.pw_uid or info.st_mode & 0o077:
+            raise ValueError('Небезопасная папка журналов.')
+    updated = service_logs.wrapped_job(job, directory, HOME/'Servers/Tools')
+    before = launch('list', label)
+    loaded = before.returncode == 0
+    running = bool(re.search(r'"PID"\s*=\s*[1-9]', before.stdout))
+    if running and label not in endpoints:
+        raise ValueError('Дождитесь окончания текущего задания копирования.')
+    original = path.read_bytes()
+    if loaded and launch('unload', str(path)).returncode:
+        raise ValueError('Не удалось снять задание для смены журналов.')
+    try:
+        write_atomic(path, plistlib.dumps(updated), 0o644)
+        if loaded and launch('load', str(path)).returncode:
+            raise ValueError('Не удалось восстановить задание.')
+        if running:
+            if launch('start', label).returncode:
+                raise ValueError('Не удалось запустить службу.')
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                try:
+                    with socket.create_connection(('127.0.0.1', endpoints[label]), timeout=1):
+                        if re.search(r'"PID"\s*=\s*[1-9]', launch('list', label).stdout):
+                            break
+                except OSError:
+                    pass
+                time.sleep(.25)
+            else:
+                raise ValueError('Служба не подтвердила запуск.')
+    except BaseException:
+        if launch('list', label).returncode == 0:
+            if launch('unload', str(path)).returncode:
+                raise RuntimeError('Не удалось остановить новое задание для отката.')
+        write_atomic(path, original, 0o644)
+        if loaded and launch('load', str(path)).returncode:
+            raise RuntimeError('Не удалось восстановить прежнее задание.')
+        if running and launch('start', label).returncode:
+            raise RuntimeError('Не удалось запустить прежнее задание.')
+        raise
+    print('SERVICE_LOGS_BOUNDED')
 
 
 def main():
     if os.geteuid()!=0:raise SystemExit(77)
     configure_installation()
-    if len(sys.argv)==3 and sys.argv[1]=='remove':
-        remove_service(sys.argv[2]);return
+    if len(sys.argv) == 3 and sys.argv[1] == 'enable-bounded-logs':
+        enable_builtin_logs(sys.argv[2]);return
+    if len(sys.argv)==3 and sys.argv[1] in ('remove', 'remove-preflight'):
+        remove_service(sys.argv[2], preflight=sys.argv[1] == 'remove-preflight');return
     if len(sys.argv)==3 and sys.argv[1]in('create','update'):
         create_service(sys.argv[2],sys.argv[1]=='update');return
     if len(sys.argv)==4 and sys.argv[1]=='restore':
@@ -257,7 +450,7 @@ def main():
         if (app not in('journal','tasks')and not custom)or not re.fullmatch(r'\d{8}T\d{6}-\d{6}Z',copy):raise SystemExit(64)
         label='home.artemlab.user.'+custom[1]if custom else'home.artemlab.'+('voice-journal'if app=='journal'else'task-tracker')
         path,job=read_jobs()[label]
-        if job.get('UserName')!=USER:raise SystemExit(64)
+        if not owned_job(label, job, USER):raise SystemExit(64)
         previous_status=launch('list',label);loaded=previous_status.returncode==0;was_running=bool(re.search(r'"PID"\s*=\s*[1-9]',previous_status.stdout))
         if loaded and launch('unload',str(path)).returncode:raise SystemExit(1)
         try:
