@@ -220,7 +220,7 @@ def install(args, journal):
             replace(candidate,cooling,0o755)
         replace(source/'service-control.sh',Path('/usr/local/libexec/artemlab-services'),0o755)
         # Dependencies first: the existing sampler/backup jobs can keep running.
-        for name in('generic_backup.py','service_catalog.py','service_runtime.py','service_logs.py','import_project.py','backup.py','backup_remediation.py','desk_data.py','maintenance.py','metrics_service.py','tunnel_readout.py','run-task-tls.py','local_journal.py'):
+        for name in('generic_backup.py','service_catalog.py','service_runtime.py','service_logs.py','service_accounts.py','import_project.py','backup.py','backup_remediation.py','desk_data.py','maintenance.py','metrics_service.py','tunnel_readout.py','run-task-tls.py','local_journal.py'):
             replace(source/name,home/'Servers/Tools'/name,0o700,True)
         replace(source/'portable/export_portable.py',home/'Servers/Tools/export-portable.py',0o700,True)
         if app.exists():

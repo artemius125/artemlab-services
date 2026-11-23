@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import service_runtime
-from service_accounts import owned_job, runtime_account
+from service_accounts import REGISTRY, owned_job, registrations, runtime_account
 BASE=Path('/Library/LaunchDaemons')
 BOOT_POLICY=Path('/var/db/artemlab-services/boot-policy.plist')
 USER=None
@@ -289,6 +289,7 @@ def remove_service(label, *, preflight=False):
         raise ValueError(check.stderr.strip() or 'Не удалось проверить план удаления.')
     if preflight:
         return
+    role = runtime_account(label, USER)
     if label in jobs:
         if not owned_job(label, jobs[label][1], USER):
             raise ValueError('Служба принадлежит другому пользователю.')
@@ -343,6 +344,15 @@ def remove_service(label, *, preflight=False):
                     raise ValueError(f'Недопустимая ссылка в архиве: {saved}')
                 shutil.rmtree(saved)
     subprocess.run([*purge_command, 'purge', label], check=True)
+    if role:
+        for folder in ('/Groups/', '/Users/'):
+            record = folder+role.pw_name
+            found = call('/usr/bin/dscl', '.', '-read', record)
+            if found.returncode == 0 and call('/usr/bin/dscl', '.', '-delete', record).returncode:
+                raise ValueError('Не удалось удалить системную учётную запись службы.')
+        current = registrations()
+        del current[label]
+        write_atomic(REGISTRY, plistlib.dumps(current), 0o644)
     print('USER_APPLICATION_REMOVED')
 
 

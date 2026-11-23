@@ -125,7 +125,7 @@ def verify(folder):
         return actual==expected
     except (OSError,ValueError,KeyError,TypeError,sqlite3.Error):return False
 
-def restore(source, data_directory):
+def restore(source, data_directory, *, prepare=None):
     """Service must be stopped by the privileged lifecycle controller first."""
     import tempfile
     import uuid
@@ -152,6 +152,8 @@ def restore(source, data_directory):
                     raise ValueError('Путь действующего секрета занят в копии.')
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 shutil.copy2(live, target)
+        if prepare is not None:
+            prepare(stage/'Данные')
         data.rename(previous);moved=True
         try:(stage/'Данные').rename(data)
         except BaseException:

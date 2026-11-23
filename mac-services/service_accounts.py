@@ -5,6 +5,7 @@ import plistlib
 import pwd
 import re
 import stat
+import subprocess
 
 REGISTRY = Path('/Library/Application Support/ArtemLab/ServiceAccounts.plist')
 ROLE = re.compile(r'_al[a-z0-9]+\Z')
@@ -40,3 +41,24 @@ def owned_job(label, job, operator):
     if role:
         return job.get('UserName') == role.pw_name
     return job.get('UserName') == operator
+
+
+def restore_data_access(directory, account):
+    """Grant the registered runtime user access before a new data tree is published."""
+    if not ROLE.fullmatch(account):
+        raise ValueError('Некорректная учётная запись службы.')
+    dirs, files = [directory], []
+    for folder, children, names in os.walk(directory, followlinks=False):
+        for name in children + names:
+            path = Path(folder)/name
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                dirs.append(path)
+            elif stat.S_ISREG(mode):
+                files.append(path)
+    dir_acl = 'list,search,readattr,readextattr,readsecurity,add_file,add_subdirectory,delete_child,delete,writeattr,writeextattr,file_inherit,directory_inherit'
+    file_acl = 'read,write,append,readattr,writeattr,readextattr,writeextattr,readsecurity,delete'
+    for paths, acl in ((dirs, dir_acl), (files, file_acl)):
+        for start in range(0, len(paths), 40):
+            subprocess.run(['/bin/chmod', '+a', f'user:{account} allow {acl}',
+                            *paths[start:start+40]], check=True, timeout=25)

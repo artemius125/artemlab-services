@@ -187,7 +187,13 @@ def restore_data(meta,params):
             fcntl.flock(lock,fcntl.LOCK_EX)
             source=backup_module.find_snapshot(key,identity)
             with contextlib.redirect_stdout(io.StringIO()):safety=backup_module.backup(key)
-            backup_module.generic_backup.restore(source,backup_module.data_directory(key))
+            from service_accounts import runtime_account, restore_data_access
+            import pwd
+            operator = pwd.getpwuid(os.getuid()).pw_name
+            role = runtime_account(meta['label'], operator)
+            prepare = (lambda staged: restore_data_access(staged, role.pw_name)) if role else None
+            backup_module.generic_backup.restore(source, backup_module.data_directory(key),
+                                                  prepare=prepare)
         return {'message':'Папка данных восстановлена; предварительная копия сохранена.','safety_backup':safety.name}
 
     # The privileged helper stops only the chosen launchd job, then runs this as artem.
