@@ -1,8 +1,8 @@
 # Сервисы ArtemLab
 
-Нативная панель управления приложениями, резервными копиями и туннелями CloudPub на **Mac OS X Server 10.6.8 Snow Leopard**. Приложения запускаются через системный `launchd` и продолжают работать после закрытия окна.
+Нативная панель для локальных приложений и резервных копий на **Mac OS X Server 10.6.8 Snow Leopard**. Приложения запускаются через системный `launchd` и продолжают работать после закрытия окна. Для внешнего доступа можно отдельно подключить туннель CloudPub.
 
-[Скачать релиз 5.4.2](https://github.com/artemius125/cloudpub-snow-leopard/releases/tag/v5.4.2) · [Установка и эксплуатация](mac-services/README.md) · [Архитектура](mac-services/DESIGN-5.1.md)
+[Скачать DMG 5.4.2](https://github.com/artemius125/artemlab-services/releases/download/v5.4.2/ArtemLab-5.4.2-SnowLeopard-x86_64.dmg) · [Установка и эксплуатация](mac-services/README.md) · [Архитектура](mac-services/DESIGN-5.1.md)
 
 ![Окно «Приложения» с состоянием процесса, графиками CPU и памяти, локальной проверкой HTTPS и сетевым трафиком](docs/screenshots/applications.png)
 
@@ -31,14 +31,14 @@
 
 ## Установка
 
-Скачайте архив из [релиза](https://github.com/artemius125/cloudpub-snow-leopard/releases/tag/v5.4.2) и откройте инструкцию внутри. Пакет включает подписанное приложение, системные помощники и установщик. Для работы нужны **Intel Mac с OS X Server 10.6.8**, Python 3.12 из MacPorts по пути `/opt/local/bin/python3.12` и учётная запись администратора для установки.
+Откройте DMG из [релиза](https://github.com/artemius125/artemlab-services/releases/tag/v5.4.2) и запустите **«Установить Сервисы ArtemLab»**. На образе есть подписанное приложение и инструкция `Прочитайте.txt`. Установщик обновляет настроенную систему ArtemLab. Требуются **Intel Mac с OS X Server 10.6.8**, Python 3.12 из MacPorts по пути `/opt/local/bin/python3.12` и права администратора.
 
-Для сборки из исходников нужны Xcode 3.2.6 и SDK Mac OS X 10.6. Из корня репозитория:
+Для сборки DMG из исходников нужны Xcode 3.2.6 и SDK Mac OS X 10.6. Из корня репозитория:
 
 ```sh
 bash mac-services/build-unified.sh /tmp/artemlab-build
-sudo /opt/local/bin/python3.12 mac-services/install-unified.py \
-  --source "$PWD" --build /tmp/artemlab-build --user "$(id -un)"
+/opt/local/bin/python3.12 mac-services/package-dmg.py \
+  --build /tmp/artemlab-build --output /tmp/ArtemLab-5.4.2-SnowLeopard-x86_64.dmg
 ```
 
 Шаги для системного контроллера и Связки ключей приведены в [руководстве](mac-services/README.md#сборка-и-установка). Формат импорта описан в [примере ArtemLab.json](mac-services/examples/Новая-служба/ArtemLab.json).

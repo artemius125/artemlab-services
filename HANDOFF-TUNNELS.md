@@ -30,7 +30,7 @@ Mac mini используется как сервер: после включен
 
 - Репозиторий: `/mnt/data/Документы/gitea/cloudpub-snow-leopard` (доступен также через `/home/workstation/Документы/gitea/cloudpub-snow-leopard`).
 - База текущих изменений: `c2db979b14defff18b5f57ed16988043f82e188e`, ветка `main`.
-- Remote: приватный `https://github.com/artemius125/cloudpub-snow-leopard.git`.
+- Remote: приватный `https://github.com/artemius125/artemlab-services.git`.
 - SSH: `ssh artemlab-mini`, пользователь `artem`; подключение ключом работает.
 - Mac: OS X Server 10.6.8, Python `/opt/local/bin/python3.12`, Xcode 3.2.6, SDK `/Developer/SDKs/MacOSX10.6.sdk`.
 - Установленное приложение: `/Applications/Сервисы ArtemLab.app`.
