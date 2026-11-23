@@ -69,6 +69,11 @@ def unpack(archive, destination):
                 raise ValueError('Недопустимый элемент выпуска.')
             paths.add(path)
         payload.extractall(destination, filter='data')
+        # The private staging root remains 0700. The verified bundle's
+        # directories must be traversable when copied to /Applications.
+        for member in payload.getmembers():
+            if member.isdir():
+                (destination/member.name).chmod(0o755)
 
 
 def main():

@@ -139,6 +139,8 @@ def install(args):
         for path in (pending, *pending.rglob('*')):
             if path.is_symlink() and not path.resolve(strict=True).is_relative_to(pending):
                 raise ValueError('Unexpected external bundle link')
+            if not path.is_symlink() and path.is_dir():
+                path.chmod(0o755)
             os.lchown(path, 0, 0)
         if args.activate:
             configured = Path('/Library/Application Support/ArtemLab/Installation.plist')
