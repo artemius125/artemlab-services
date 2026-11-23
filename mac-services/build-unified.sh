@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 022
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd "$src/.." && pwd)
 mkdir -p "$1"
