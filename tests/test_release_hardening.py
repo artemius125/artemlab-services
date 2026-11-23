@@ -23,7 +23,7 @@ spec.loader.exec_module(installer)
 class RemovalSafety(unittest.TestCase):
     def test_offline_backup_blocks_purge_and_connected_disk_preserves_foreign_files(self):
         with tempfile.TemporaryDirectory() as folder:
-            home = Path(folder)
+            home = Path(folder).resolve()
             root = home/'Servers'
             tools = root/'Tools'
             tools.mkdir(parents=True)

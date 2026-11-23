@@ -29,7 +29,7 @@ def _copy_tree(source,destination,credential_path,credential_file,allowed,ancest
     if source.is_dir():
         destination.mkdir(mode=0o700,parents=True,exist_ok=True)
         for child in sorted(source.iterdir()):
-            if child.name in SKIP or credential_path(child.relative_to(allowed)):continue
+            if child.name in SKIP or credential_path((resolved/child.name).relative_to(allowed)):continue
             # Only SQLite sidecars are redundant with an online database copy.
             # Ordinary files and directories can legitimately share these suffixes.
             if child.is_file()and not child.is_symlink()and child.name.endswith(('-wal','-shm','-journal')):

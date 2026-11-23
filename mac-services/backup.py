@@ -228,7 +228,7 @@ def archive_destinations(key):
 
 def snapshot_metadata(key, path):
     # Legacy markers without an owner are valid only in the dedicated app archive.
-    if (not path.is_absolute() or path.resolve() != path or
+    if (not path.is_absolute() or path.is_symlink() or
         not SNAPSHOT_NAME.fullmatch(path.name) or not path.is_dir()):
         return None
     marker = path/'COMPLETE.plist'

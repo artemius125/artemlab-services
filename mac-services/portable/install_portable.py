@@ -5,6 +5,9 @@ import argparse,os,shutil,subprocess,sys
 
 def install(home):
     home=Path(home);tools=home/'Servers/Tools';tools.mkdir(parents=True,exist_ok=True)
+    policy = tools/'generic_backup.py'
+    shutil.copy2(Path(__file__).resolve().parents[1]/'generic_backup.py', policy)
+    policy.chmod(0o700)
     target=tools/'export-portable.py';shutil.copy2(Path(__file__).with_name('export_portable.py'),target);target.chmod(0o700)
     folder=home/'Серверы для переноса';folder.mkdir(mode=0o700,exist_ok=True)
     command=folder/'Обновить переносимую копию.command'
