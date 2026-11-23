@@ -54,12 +54,13 @@ class ServiceAccountIDs(unittest.TestCase):
             (unrelated / 'keep').touch()
             alias = managed / 'alias'
             alias.symlink_to(unrelated, target_is_directory=True)
-            uid, gid = os.getuid(), os.getgid()
+            uid = managed.stat().st_uid
+            original = unrelated.stat()
             with patch.object(os, 'lchown') as move:
                 self.assertEqual(module['move_ownership']([managed], {uid: uid + 1000}), 2)
             self.assertEqual({args[0] for args, _ in move.call_args_list}, {managed, alias})
-            self.assertEqual(unrelated.stat().st_uid, uid)
-            self.assertEqual(unrelated.stat().st_gid, gid)
+            after = unrelated.stat()
+            self.assertEqual((after.st_uid, after.st_gid), (original.st_uid, original.st_gid))
 
     def test_preflight_refuses_existing_destination_ownership(self):
         with tempfile.TemporaryDirectory() as temp:
