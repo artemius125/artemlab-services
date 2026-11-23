@@ -14,7 +14,7 @@ APP_NAME = 'Сервисы ArtemLab.app'
 INSTALLER_NAME = 'Установить Сервисы ArtemLab.app'
 SUPPORT_FILES = (
     'install-unified.py', 'install_state.py', 'configure-system-tunnels.py', 'isolate-installed.py',
-    'service-control.py', 'service-control.sh', 'service_runtime.py', 'service_logs.py', 'service_accounts.py',
+    'service-control.py', 'service-control.sh', 'service_runtime.py', 'service_logs.py', 'service_accounts.py', 'service_access.py',
     'generic_backup.py', 'service_catalog.py', 'import_project.py',
     'backup.py', 'backup_remediation.py', 'desk_data.py', 'maintenance.py', 'metrics_service.py',
     'tunnel_readout.py', 'run-task-tls.py', 'local_journal.py',

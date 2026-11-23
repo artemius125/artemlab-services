@@ -13,14 +13,14 @@ sys.path.insert(0, str(SOURCE))
 import service_accounts
 
 isolation = runpy.run_path(str(SOURCE / 'isolate-installed.py'))
-module = isolation['account_numbers'].__globals__
+module = isolation['move_ownership'].__globals__
 
 
 class ServiceAccountIDs(unittest.TestCase):
     def test_allocation_checks_both_local_and_search_path_users_and_groups(self):
         users = SimpleNamespace(stdout='admin 501\nlocal-service 600\n')
         groups = SimpleNamespace(stdout='local-group 601\n')
-        with patch.dict(module, {'call': Mock(side_effect=[users, groups])}):
+        with patch.object(service_accounts, 'directory_call', Mock(side_effect=[users, groups])):
             with patch.object(module['pwd'], 'getpwuid', side_effect=lambda uid: self.lookup(uid, 602)):
                 with patch.object(module['grp'], 'getgrgid', side_effect=lambda gid: self.lookup(gid, 603)):
                     self.assertEqual(list(islice(module['account_numbers'](), 2)), [604, 605])

@@ -22,6 +22,46 @@ class FactoryPolicy(unittest.TestCase):
   for key,value in [('name','bad\nname'),('name','x'*81),('runtime','root-shell'),('program','relative.py'),('arguments','--not-array'),('arguments',['a\0b']),('arguments',['a']*129),('port',22),('port',True),('autostart','yes'),('working_dir','relative')]:
    d=dict(self.data);d[key]=value
    with self.subTest(key=key,value=repr(value)[:35]),self.assertRaises(ValueError):policy.validate_request(d)
+ def test_editor_accepts_only_operator_or_a_new_dedicated_identity(self):
+  for mode in ('operator', 'dedicated'):
+   policy.validate_request(dict(self.data, execution_account=mode))
+  for mode in ('root', 'another-local-user', {'uid': 0}, None):
+   with self.subTest(mode=mode),self.assertRaises(ValueError):
+    policy.validate_request(dict(self.data, execution_account=mode))
+
+ def test_dedicated_plan_grants_read_only_source_and_separate_writable_data(self):
+  from types import SimpleNamespace
+  root = Path(self.tmp.name).resolve()
+  project = root/'Project'
+  project.mkdir()
+  source = project/'serve.py'
+  source.touch()
+  (project/'.git').mkdir()
+  (project/'.git/config').touch()
+  unrelated = root/'unrelated'
+  unrelated.touch()
+  (project/'link.py').symlink_to(unrelated)
+  base = root/'Servers/Custom/service'
+  (base/'Data').mkdir(parents=True)
+  data = dict(self.data, program=str(source), working_dir=str(project), interpreter=sys.executable)
+  owner = SimpleNamespace(pw_dir=str(root), pw_uid=source.stat().st_uid)
+  plan = policy.service_access.access_plan(data, base, owner, {})
+  rights = dict(plan['paths'])
+  self.assertEqual(rights[str(source)], policy.service_access.READ)
+  self.assertIn('delete_child', rights[str(base/'Data')])
+  self.assertNotIn(str(unrelated), rights)
+  self.assertNotIn(str(project/'.git/config'), rights)
+  self.assertNotIn(str(project/'link.py'), rights)
+
+ def test_dedicated_plan_rejects_the_home_directory_as_a_project(self):
+  from types import SimpleNamespace
+  root = Path(self.tmp.name).resolve()
+  base = root/'Servers/Custom/service'
+  (base/'Data').mkdir(parents=True)
+  owner = SimpleNamespace(pw_dir=str(root), pw_uid=base.stat().st_uid)
+  with self.assertRaises(ValueError):
+   policy.service_access.dedicated_paths(self.data, base, owner)
+
  def test_binary_needs_execute_permission(self):
   self.data['runtime']='executable'
   with self.assertRaises(ValueError):policy.validate_request(self.data)

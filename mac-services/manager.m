@@ -153,7 +153,7 @@ static NSTextField *Text(NSString *s, NSRect r, CGFloat size) {
   NSTextField *status;
   NSWindow *editor;
   NSTextField *editName, *editProgram, *editDirectory, *editPort;
-  NSPopUpButton *editRuntime, *editProtocol;
+  NSPopUpButton *editRuntime, *editProtocol, *editExecutionAccount;
   NSTextView *editArgs, *editEnvironment, *editDependencies, *editConnections;
   NSTextField *editInterpreter, *editRequirements, *editDataDirectory, *editCA;
   BOOL preparing;
