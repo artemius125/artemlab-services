@@ -38,6 +38,9 @@ for path,exe,ident,name in[(app,'MacServers','home.artemlab.ServiceDesk','Сер
  (path/'Contents/Info.plist').write_bytes(plistlib.dumps(d))
 png=Path(sys.argv[3]).read_bytes();(app/'Contents/Resources/AppIcon.icns').write_bytes(b'icns'+struct.pack('>I',16+len(png))+b'ic09'+struct.pack('>I',8+len(png))+png)
 PY
+# Source archives can be unpacked under umask 077 on the build host.
+# Resources are public application files and must be readable by launchd's user.
+find "$app" -type f -exec chmod a+r {} \;
 /usr/bin/codesign -s - --force "$agent"
 /usr/bin/codesign -s - --force "$app"
 /usr/bin/codesign -v "$agent"

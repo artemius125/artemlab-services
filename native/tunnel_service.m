@@ -445,11 +445,43 @@ static NSDictionary *ServiceJob(NSString *l) {
     }
 }
 #include "desk_engine.inc"
+static NSArray *UpgradeResumeProfiles(void) {
+  NSString *path = @"/Library/Application Support/ArtemLab/Resume-Once.plist";
+  int fd = open([path fileSystemRepresentation], O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) return nil;
+  struct stat info;
+  if (fstat(fd, &info) || !S_ISREG(info.st_mode) || info.st_uid ||
+      (info.st_mode & 022) || info.st_size <= 0 || info.st_size > 8192) {
+    close(fd); return nil;
+  }
+  NSFileHandle *file = [[[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES] autorelease];
+  NSData *raw = [file readDataOfLength:info.st_size];
+  [file closeFile];
+  NSPropertyListFormat format;
+  NSString *error = nil;
+  id state = [NSPropertyListSerialization propertyListFromData:raw
+      mutabilityOption:NSPropertyListImmutable format:&format errorDescription:&error];
+  if (![state isKindOfClass:[NSDictionary class]]) return nil;
+  id issued = [state objectForKey:@"created"];
+  id ids = [state objectForKey:@"profiles"];
+  if (![issued isKindOfClass:[NSNumber class]] || ![ids isKindOfClass:[NSArray class]] ||
+      [ids count] > 32) return nil;
+  NSTimeInterval age = [[NSDate date] timeIntervalSince1970] - [issued doubleValue];
+  return age >= 0 && age < 90 ? ids : nil;
+}
 - (void)resumeAutomatic {
+  NSArray *resume = UpgradeResumeProfiles();
   for (NSInteger i = 0; i < (NSInteger)[profiles count]; i++) {
     NSMutableDictionary *p = [profiles objectAtIndex:i];
     if (!DeskProfileTrusted(p))
       continue;
+    if (resume) {
+      if ([resume containsObject:[p objectForKey:@"id"] ?: @""]) {
+        [self selectProfileAtIndex:i];
+        [self start:nil];
+      }
+      continue;
+    }
     NSString *a = [p objectForKey:@"adapter"];
     BOOL automatic = ALPublicationAutomatic(p, nil);
     if ([a isEqual:@"personal-apps"]) {

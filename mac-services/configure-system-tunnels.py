@@ -16,6 +16,7 @@ import time
 CONFIG=Path('/Library/Application Support/ArtemLab/Installation.plist')
 AGENT=Path('/Applications/Сервисы ArtemLab.app/Contents/Helpers/ArtemLab Tunnel Agent.app/Contents/MacOS/TunnelAgent')
 LABELS=('home.artemlab.tunnel-agent','home.artemlab.resource-sampler')
+RESUME = CONFIG.with_name('Resume-Once.plist')
 
 # 5.4 keeps new samples in Telemetry.sqlite3. A WAL-mode archive creates
 # sidecars even for mode=ro graph queries. Let SQLite checkpoint and retire them.
@@ -50,6 +51,31 @@ def aqua_process(user):
 
 def aqua(user,namespace,*args):
     if namespace:return run('/bin/launchctl','bsexec',namespace,'/usr/bin/sudo','-u',user.pw_name,'/bin/launchctl',*args,check=False)
+
+def active_publications(user):
+    probe = """
+from pathlib import Path
+import plistlib, sys
+home = Path(sys.argv[1])
+sys.path.insert(0, str(home/'Servers/Tools'))
+import desk_data
+state = desk_data.live_snapshot('Engine.sock', home/'Library/Application Support/CloudPub Desk')
+sys.stdout.buffer.write(plistlib.dumps({
+    identity: sum(bool(item.get('connected')) for item in desk_data.worker_status(row.get('worker_pid')).get('routes', {}).values())
+    for identity, row in state.get('profiles', {}).items() if row.get('running')
+}))
+"""
+    try:
+        result = subprocess.run(
+            ['/opt/local/bin/python3.12', '-IB', '-c', probe, user.pw_dir],
+            user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+            env={'HOME': user.pw_dir, 'PATH': '/opt/local/bin:/usr/bin:/bin'},
+            capture_output=True, check=True, timeout=5,
+        )
+        return plistlib.loads(result.stdout)
+    except (subprocess.SubprocessError, ValueError):
+        return None
+
 
 def wait_for_services(user, started):
     # Read the user-owned sockets/modules with ordinary service-account privileges.
@@ -103,6 +129,7 @@ def activate(previous_install):
     # Signed probe reads System.keychain without UI and does not start a worker.
     run('/usr/bin/sudo','-u',user.pw_name,'-H',str(AGENT),'--check-credentials')
     namespace=aqua_process(user)
+    previous_publications = active_publications(user)
     rollback=Path('/var/root/artemlab-security-backups')/('system-tunnels-'+str(time.time_ns()))
     rollback.mkdir(mode=0o700)
     shutil.copy2(CONFIG,rollback/'Installation.plist')
@@ -153,15 +180,31 @@ def activate(previous_install):
         jobs=[dict(common,Label=LABELS[0],ProgramArguments=[str(AGENT)],KeepAlive=True,ThrottleInterval=15,ExitTimeOut=5,SessionCreate=True,StandardErrorPath=str(home/'Servers/Logs/tunnel-controller.log')),
               dict(common,Label=LABELS[1],ProgramArguments=['/opt/local/bin/python3.12','-I','-B',str(home/'Servers/Tools/maintenance.py'),'serve',''],KeepAlive=True,ThrottleInterval=10,ExitTimeOut=15,StandardErrorPath=str(home/'Servers/Logs/resource-sampler.log'))]
         started=time.time()
+        if previous_publications is not None:
+            atomic(RESUME, plistlib.dumps({'created': started, 'profiles': sorted(previous_publications)}))
         for job in jobs:
             path=Path('/Library/LaunchDaemons')/(job['Label']+'.plist')
             run('/bin/launchctl','unload',str(path),check=False)
             atomic(path,plistlib.dumps(job));run('/bin/launchctl','load','-w',str(path))
         wait_for_services(user, started)
+        if previous_publications is not None:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                current = active_publications(user)
+                if current is not None and current.keys() == previous_publications.keys() and all(
+                    current[key] >= count for key, count in previous_publications.items()
+                ):
+                    break
+                time.sleep(.5)
+            else:
+                raise RuntimeError('Previously active publications did not reconnect')
     except BaseException:
+        RESUME.unlink(missing_ok=True)
         restore(rollback)
         atomic(previous_install/'Activation-restored', b'restored\n', 0o600)
         raise
+    finally:
+        RESUME.unlink(missing_ok=True)
     print('SYSTEM_TUNNELS_ACTIVE; ROLLBACK',rollback)
 
 def restore(folder):
