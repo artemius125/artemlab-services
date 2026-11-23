@@ -43,7 +43,7 @@ class FactoryPolicy(unittest.TestCase):
   (project/'link.py').symlink_to(unrelated)
   base = root/'Servers/Custom/service'
   (base/'Data').mkdir(parents=True)
-  data = dict(self.data, program=str(source), working_dir=str(project))
+  data = dict(self.data, program=str(source), working_dir=str(project), interpreter=sys.executable)
   owner = SimpleNamespace(pw_dir=str(root), pw_uid=source.stat().st_uid)
   plan = policy.service_access.access_plan(data, base, owner, {})
   rights = dict(plan['paths'])
